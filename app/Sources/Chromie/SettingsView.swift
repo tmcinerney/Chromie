@@ -692,6 +692,14 @@ struct SettingsView: View {
                                 .foregroundColor(.white.opacity(0.55))
                                 .fixedSize(horizontal: false, vertical: true)
 
+                            if state.config.sttProvider == .custom,
+                               state.config.sttModel.lowercased().contains("live") {
+                                Text("This model looks like a realtime/conversational model, which one-shot transcription endpoints reject (HTTP 400). Use Apple, Gemini, or an OpenAI-compatible transcription model such as whisper-1 / gpt-4o-transcribe.")
+                                    .font(.caption2)
+                                    .foregroundColor(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
                             HStack {
                                 Toggle("Send as soon as transcription finishes", isOn: $state.config.sttAutoSend)
                                     .font(.callout)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.15 — 2026-09-05
+
+- Add-ons: ellipsis actions moved to the section header (top-right); Rescan and the status column line up on the right.
+- Settings warns when a Custom speech-to-text model is realtime/conversational (HTTP 400 cause).
+- Repo: branch/tag rulesets, environment-scoped signing secrets, SHA-pinned actions, Dependabot, private vulnerability reporting, SECURITY.md.
+
 ## 0.1.14 — 2026-09-05
 
 - Voice input: Apple Speech now streams partial transcripts into the Ask field as you speak; clips under 0.35s or below the loudness floor are rejected before a model can hallucinate text; Gemini prompt returns NO_SPEECH on silence; optional filler/repetition cleanup.
