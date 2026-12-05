@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17 — 2026-09-05
+
+- Voice input shows the macOS default input device with a Sound Settings shortcut; silence threshold relaxed (0.2 s / RMS 0.001) after "No speech detected" false negatives.
+
 ## 0.1.16 — 2026-09-05
 
 - Add-ons: "Disable for all characters" action (writes `Chromie: disabled`) and a QuestieDB detection row showing whether the model can call wow_lookup_quest/npc/item.
