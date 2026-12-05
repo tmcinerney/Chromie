@@ -38,6 +38,9 @@ final class CompanionState: ObservableObject {
     @Published var isCollapsed: Bool = false
     @Published var isRecordingVoice: Bool = false
     @Published var voiceStatus: String?
+    @Published var wowClients: [WoWClient] = []
+    @Published var addonNotice: String?
+    @Published var deleteAddonSavedVariables: Bool = false
     @Published var focusedEntryIndex: Int = -1
     @Published var activeHelpID: String?
     @Published var isHoveringOverlay: Bool = false
@@ -119,6 +122,7 @@ final class CompanionState: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.voiceStatus = $0 }
             .store(in: &speechCancellables)
+        wowClients = AddonInstaller.detectedClients()
         speechInput.onTranscript = { [weak self] text in
             guard let self else { return }
             self.draftQuestion = text
@@ -307,6 +311,30 @@ final class CompanionState: ObservableObject {
     private var expandedHeight: CGFloat?
     let speechInput = SpeechInput()
     private var speechCancellables = Set<AnyCancellable>()
+
+    func refreshWoWClients() {
+        wowClients = AddonInstaller.detectedClients()
+        addonNotice = wowClients.isEmpty ? "No World of Warcraft installs detected." : nil
+    }
+
+    func installAddon(_ client: WoWClient) {
+        do {
+            let version = try AddonInstaller.install(client)
+            let enabled = (try? AddonInstaller.enableForAllCharacters(client)) ?? 0
+            addonNotice = "Installed Chromie \(version) in \(client.name)" + (enabled > 0 ? " (enabled for \(enabled) character(s))" : "")
+        } catch {
+            addonNotice = "Install failed: \(error.localizedDescription)"
+        }
+    }
+
+    func removeAddon(_ client: WoWClient) {
+        do {
+            let removed = try AddonInstaller.remove(client, deleteSavedVariables: deleteAddonSavedVariables)
+            addonNotice = removed ? "Removed Chromie from \(client.name)." : "Nothing to remove in \(client.name)."
+        } catch {
+            addonNotice = "Remove failed: \(error.localizedDescription)"
+        }
+    }
 
     func toggleVoiceInput() {
         Task { @MainActor in

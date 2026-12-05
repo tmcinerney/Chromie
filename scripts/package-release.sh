@@ -34,6 +34,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT"
 cp /tmp/chromie-universal "$APP/Contents/MacOS/Chromie"
 chmod +x "$APP/Contents/MacOS/Chromie"
 cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$APP/Contents/Resources/Chromie-addon"
+mkdir -p "$APP/Contents/Resources/Chromie-addon"
+cp -R "$ROOT/addon/Chromie" "$APP/Contents/Resources/Chromie-addon/Chromie"
 
 sed -e "s/@VERSION@/${VERSION}/" "$ROOT/app/Info.plist.template" > "$APP/Contents/Info.plist"
 

@@ -21,6 +21,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Chromie"
 cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+rm -rf "$APP/Contents/Resources/Chromie-addon"
+mkdir -p "$APP/Contents/Resources/Chromie-addon"
+cp -R "$ROOT/addon/Chromie" "$APP/Contents/Resources/Chromie-addon/Chromie"
 
 sed -e "s/@VERSION@/${VERSION}/" "$ROOT/app/Info.plist.template" > "$APP/Contents/Info.plist"
 

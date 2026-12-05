@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5 — 2026-12-04
+
+- In-app Add-ons tab: detects WoW installs, installs/updates the bundled Chromie addon, enables it per character, and removes it (optionally with SavedVariables).
+- App bundle now ships `Contents/Resources/Chromie-addon/Chromie` for release-correct installs.
+
 ## 0.1.4 — 2026-12-04
 
 - Voice input: mic button in the composer with Apple Speech (on-device), Gemini inline-audio transcription, and OpenAI-compatible `/audio/transcriptions`; auto-send option; Voice tab section with provider/model/language/key override.

@@ -56,6 +56,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case persona = "Persona"
     case ai = "AI"
     case voice = "Voice"
+    case addons = "Add-ons"
     case hud = "HUD"
     case wow = "WoW"
 
@@ -66,6 +67,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .persona: return "person.crop.circle"
         case .ai: return "cpu"
         case .voice: return "waveform"
+        case .addons: return "puzzlepiece.extension"
         case .hud: return "macwindow"
         case .wow: return "gamecontroller"
         }
@@ -653,6 +655,83 @@ struct SettingsView: View {
                             }
 
                             Text("Tip: the mic button next to the Ask bar starts/stops recording. Apple Speech is free and on-device; Gemini accepts WAV inline; OpenAI-compatible endpoints use /audio/transcriptions.")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if state.settingsTab == .addons {
+                        SettingsSection(title: "WoW Add-ons") {
+                            HStack {
+                                Text("Bundled addon: Chromie \(AddonInstaller.bundledVersion() ?? "not bundled")")
+                                    .font(.caption)
+                                    .foregroundColor(.white.opacity(0.6))
+                                Spacer()
+                                Button("Rescan") { state.refreshWoWClients() }
+                                    .font(.caption2)
+                                    .buttonStyle(.plain)
+                                    .foregroundColor(Chrome.gold)
+                            }
+
+                            Toggle("Also delete SavedVariables when removing", isOn: $state.deleteAddonSavedVariables)
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.7))
+
+                            if state.wowClients.isEmpty {
+                                Text("No World of Warcraft installs found under /Applications, ~/Applications, or ~/Games.")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.5))
+                            }
+
+                            ForEach(state.wowClients) { client in
+                                let installed = AddonInstaller.version(inAddon: client.addonURL)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(client.name)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.white.opacity(0.9))
+                                        Text(installed.map { "v\($0)" } ?? "not installed")
+                                            .font(.caption2)
+                                            .foregroundColor(installed == nil ? .orange : .green)
+                                        Spacer()
+                                        Button(installed == nil ? "Install" : "Update") {
+                                            state.installAddon(client)
+                                        }
+                                        .buttonStyle(GoldProminentButtonStyle())
+                                        if installed != nil {
+                                            Button("Enable") {
+                                                _ = try? AddonInstaller.enableForAllCharacters(client)
+                                                state.addonNotice = "Enabled Chromie for \(client.name) characters."
+                                            }
+                                            .font(.caption2)
+                                            .buttonStyle(.plain)
+                                            .foregroundColor(Chrome.gold)
+                                            Button("Remove") {
+                                                state.removeAddon(client)
+                                            }
+                                            .font(.caption2)
+                                            .buttonStyle(.plain)
+                                            .foregroundColor(.red.opacity(0.85))
+                                        }
+                                    }
+                                    Text(client.root.path)
+                                        .font(.caption2)
+                                        .foregroundColor(.white.opacity(0.35))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if let notice = state.addonNotice {
+                                Text(notice)
+                                    .font(.caption2)
+                                    .foregroundColor(notice.lowercased().contains("failed") ? .orange : Chrome.arcane)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Text("Installs the Chromie addon (chat tab, /ask, /way) and enables it in each character's AddOns.txt. Removing only touches this addon; your chats stay in ~/Library/Application Support/Chromie.")
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.5))
                                 .fixedSize(horizontal: false, vertical: true)

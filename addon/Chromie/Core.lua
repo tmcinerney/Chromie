@@ -57,7 +57,7 @@ SlashCmdList["CHROMIE"] = function(msg)
     local tab = ns.GetChromieChatFrame(false)
     local tabName = tab and "Chromie" or "missing (will create on next question)"
     if tab == DEFAULT_CHAT_FRAME then tabName = "missing (falling back to default frame)" end
-    ns.Print("Addon v0.1.2 | tab: " .. tabName)
+    ns.Print("Addon v0.1.5 | tab: " .. tabName)
     ns.Print("SavedVariables: WTF/Account/<account>/SavedVariables/Chromie.lua")
     ns.Print("Chat log: " .. (LoggingChat and LoggingChat() and "enabled" or "disabled"))
     local ask = ChromieDB and ChromieDB.lastAsk

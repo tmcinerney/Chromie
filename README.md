@@ -40,7 +40,9 @@ Or download the DMG from [Releases](https://github.com/tmcinerney/Chromie/releas
 
 ### Addon
 
-Copy `Chromie/` from the release's `Chromie-addon-<version>.zip` into:
+Easiest: open Chromie → Settings → **Add-ons** → Install (detects your WoW folder, copies the addon, and enables it per character).
+
+Manual: copy `Chromie/` from the release's `Chromie-addon-<version>.zip` into:
 
 ```
 World of Warcraft/_forever_/Interface/AddOns/Chromie
