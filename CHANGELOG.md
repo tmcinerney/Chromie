@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24 — 2026-09-05
+
+- Screen Recording row has a draggable Chromie icon (drag straight into System Settings) instead of requiring "browse for app".
+
 ## 0.1.23 — 2026-09-05
 
 - Permissions rows use one contextual action (Allow / Open Settings / Recheck) instead of a duplicate Settings button.
