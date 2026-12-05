@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.31 — 2026-09-05
+
+- Tool use no longer appears as a chat line: the `_Running …_` marker is gone, tool rounds fall back to a final no-tool answer instead of failing with "Exceeded maximum tool-call rounds", and status/error text is never spoken.
+- TTS deduplicates repeated sentences within an answer (Gemini occasionally re-sent lines).
+
+## 0.1.30 — 2026-09-05
+
+- Local STT is self-contained: Parakeet downloads its own FluidAudio model on first use; whisper.cpp looks in Chromie's own model folder. No dependency on any other app's caches.
+
 ## 0.1.29 — 2026-09-05
 
 - STT settings are provider-specific: Parakeet shows a v2/v3 picker, Local Whisper a model path, hosted providers a model field; switching provider clears stale models; the TTS/live-model warning only applies to hosted endpoints.

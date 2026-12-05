@@ -128,11 +128,12 @@ final class CompanionState: ObservableObject {
             .store(in: &speechCancellables)
         wowClients = AddonInstaller.detectedClients()
         speechInput.onPartial = { [weak self] text in
-            self?.draftQuestion = text
+            guard let self else { return }
+            self.draftQuestion = Self.joinDictation(base: self.voiceBaseText, addition: text)
         }
         speechInput.onTranscript = { [weak self] text in
             guard let self else { return }
-            self.draftQuestion = text
+            self.draftQuestion = Self.joinDictation(base: self.voiceBaseText, addition: text)
             if self.config.sttAutoSend {
                 self.sendDraft()
             } else {
@@ -322,6 +323,7 @@ final class CompanionState: ObservableObject {
 
     private var expandedHeight: CGFloat?
     let speechInput = SpeechInput()
+    private var voiceBaseText = ""
     private var speechCancellables = Set<AnyCancellable>()
 
     func refreshWoWClients() {
@@ -349,9 +351,19 @@ final class CompanionState: ObservableObject {
     }
 
     func toggleVoiceInput() {
+        if !speechInput.isRecording {
+            voiceBaseText = draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         Task { @MainActor in
             speechInput.toggle(config: config)
         }
+    }
+
+    private static func joinDictation(base: String, addition: String) -> String {
+        let add = addition.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !add.isEmpty else { return base }
+        guard !base.isEmpty else { return add }
+        return base + " " + add
     }
 
     func toggleCollapsed() {
@@ -892,7 +904,7 @@ final class CompanionState: ObservableObject {
                 ) { partial in
                     self.updateStreamingEntry(sessionID: targetSessionID, entryID: entryID, partial: partial)
                     if activeConfig.ttsAutoSpeak,
-                       !partial.hasPrefix("_Running "),
+                       !partial.hasPrefix("_"),
                        partial.count > spokenOffset {
                         let unspoken = String(partial.dropFirst(spokenOffset))
                         if let boundary = Self.lastSentenceEnd(in: unspoken), boundary >= 60 {
@@ -905,7 +917,9 @@ final class CompanionState: ObservableObject {
                     }
                 }
                 updateEntry(sessionID: targetSessionID, entryID: entryID, provider: provider, answer: answer)
-                if activeConfig.ttsAutoSpeak {
+                if activeConfig.ttsAutoSpeak,
+                   !answer.hasPrefix("_"),
+                   !answer.contains("Exceeded maximum tool-call") {
                     let tail = answer.count > spokenOffset ? String(answer.dropFirst(spokenOffset)) : ""
                     if !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         speakingEntryID = entryID

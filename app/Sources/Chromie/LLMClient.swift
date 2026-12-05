@@ -645,7 +645,7 @@ struct LLMClient {
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> String {
         var rawMessages = openAIMessageArray(system: system, messages: messages)
-        let maxRounds = 5
+        let maxRounds = 8
 
         for _ in 0..<maxRounds {
             let (content, toolCalls) = try await sendOpenAIRound(
@@ -662,10 +662,6 @@ struct LLMClient {
                 return content
             }
 
-            let rawNames = toolCalls.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
-            var seenNames = Set<String>()
-            let uniqueNames = rawNames.filter { seenNames.insert($0).inserted }
-            await onChunk("_Running \(uniqueNames.joined(separator: ", "))..._")
 
             rawMessages.append([
                 "role": "assistant",
@@ -690,7 +686,19 @@ struct LLMClient {
             }
         }
 
-        throw LLMError.invalidResponse("Exceeded maximum tool-call rounds")
+        // Models sometimes keep calling tools; make one last attempt without tools
+        // instead of failing the whole answer.
+        let (content, _) = try await sendOpenAIRound(
+            rawMessages: rawMessages,
+            baseURL: baseURL,
+            apiKey: apiKey,
+            model: model,
+            streaming: false,
+            tools: [],
+            onChunk: onChunk
+        )
+        if !content.isEmpty { return content }
+        throw LLMError.invalidResponse("The model kept calling tools and returned no answer.")
     }
 
     private static func sendOpenAIRound(

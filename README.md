@@ -69,7 +69,7 @@ Manual install: unzip `Chromie-addon-<version>.zip` into `World of Warcraft/<cli
 | TTS | macOS System, OpenAI, Gemini (HTTP), Gemini Live (direct WebSocket), Realtime gateway, Custom |
 | STT | Apple Speech (on-device), **Parakeet** (local, FluidAudio), **Local Whisper** (whisper.cpp), Gemini (direct), OpenAI/Custom transcription |
 
-Local STT notes: Parakeet reuses the models VoiceInk already downloaded (`~/Library/Application Support/FluidAudio/Models`); whisper.cpp needs `brew install whisper-cpp`. Gateway note: Bifrost's `/v1/realtime` proxies Gemini Live for speech output, but it has **no one-shot transcription** endpoint — use a local engine or a direct Gemini key for STT.
+Local STT notes: Parakeet downloads its CoreML model into FluidAudio's cache (`~/Library/Application Support/FluidAudio/Models`); whisper.cpp needs `brew install whisper-cpp` and a ggml model under `~/Library/Application Support/Chromie/Models`. Gateway note: Bifrost's `/v1/realtime` proxies Gemini Live for speech output, but it has **no one-shot transcription** endpoint — use a local engine or a direct Gemini key for STT.
 
 API keys live in the macOS login keychain. Questions and context go only to the provider you configure; there is no Chromie server.
 

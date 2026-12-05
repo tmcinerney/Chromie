@@ -680,6 +680,18 @@ struct SettingsView: View {
                             .foregroundColor(state.voiceTestSuccess ? .green : .red)
                             .textSelection(.enabled)
                     }
+
+                    HStack(spacing: 8) {
+                        Button("Open TTS log") {
+                            NSWorkspace.shared.open(SpeechLog.fileURL.deletingLastPathComponent())
+                            NSWorkspace.shared.selectFile(SpeechLog.fileURL.path, inFileViewerRootedAtPath: SpeechLog.fileURL.deletingLastPathComponent().path)
+                        }
+                        .buttonStyle(ChromeSecondaryButtonStyle())
+                        Text("Exact text sent to the voice engine.")
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.45))
+                        Spacer()
+                    }
                 }
                     }
 

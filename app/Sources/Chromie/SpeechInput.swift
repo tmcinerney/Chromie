@@ -36,9 +36,9 @@ enum STTProvider: String, CaseIterable, Identifiable {
         case .openai:
             return "Uploads the clip to /audio/transcriptions (Whisper-compatible). Reuses your OpenAI key."
         case .parakeet:
-            return "NVIDIA Parakeet TDT via FluidAudio's CoreML models (VoiceInk's downloaded Parakeet V3). Fast, offline, multilingual; no API key."
+            return "NVIDIA Parakeet TDT via FluidAudio's CoreML models. Fast, offline, multilingual; downloads the model on first use, no API key."
         case .localWhisper:
-            return "Runs your local whisper.cpp CLI against a ggml model (e.g. VoiceInk's large-v3-turbo). Install the CLI with `brew install whisper-cpp`; no API key, offline."
+            return "Runs your local whisper.cpp CLI against a ggml model of your choosing. Install the CLI with `brew install whisper-cpp`; no API key, offline."
         case .custom:
             return "Any OpenAI-compatible /audio/transcriptions endpoint (Bifrost, llama.cpp server, vLLM)."
         }
@@ -450,10 +450,14 @@ final class SpeechInput: NSObject, ObservableObject {
     private func transcribeParakeet(file: URL, config: CompanionConfig) async throws -> String {
         let version: AsrModelVersion = config.sttModel.lowercased().contains("v2") ? .v2 : .v3
         let directory = AsrModels.defaultCacheDirectory(for: version)
-        guard AsrModels.modelsExist(at: directory, version: version) else {
-            throw STTError.unavailable("Parakeet \(version) isn't downloaded. Download it in VoiceInk's model library, then retry.")
+        let models: AsrModels
+        if AsrModels.modelsExist(at: directory, version: version) {
+            models = try await AsrModels.load(from: directory, configuration: nil, version: version, encoderPrecision: .int8)
+        } else {
+            status = "Downloading Parakeet \(version) models…"
+            models = try await AsrModels.downloadAndLoad(version: version, encoderPrecision: .int8)
+            status = nil
         }
-        let models = try await AsrModels.load(from: directory, configuration: nil, version: version, encoderPrecision: .int8)
         let manager = AsrManager(config: .default)
         try await manager.loadModels(models)
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
@@ -474,13 +478,15 @@ final class SpeechInput: NSObject, ObservableObject {
 
     static func defaultWhisperModel() -> String? {
         let fm = FileManager.default
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("com.prakashjoshipax.VoiceInk/WhisperModels")
-        let candidates = ["ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo.bin"]
-        if let base {
-            for name in candidates {
-                let url = base.appendingPathComponent(name)
-                if fm.fileExists(atPath: url.path) { return url.path }
+        var roots: [URL] = []
+        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            roots.append(support.appendingPathComponent("Chromie/Models", isDirectory: true))
+        }
+        roots.append(URL(fileURLWithPath: "/opt/homebrew/share/whisper-cpp/models", isDirectory: true))
+        for root in roots {
+            let contents = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            if let match = contents.first(where: { $0.pathExtension == "bin" && $0.lastPathComponent.hasPrefix("ggml") }) {
+                return match.path
             }
         }
         return nil

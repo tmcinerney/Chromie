@@ -634,11 +634,13 @@ struct OverlayView: View {
             TextField(
                 "",
                 text: $state.draftQuestion,
-                prompt: Text("Ask directly...").foregroundColor(.white.opacity(0.55))
+                prompt: Text("Ask directly...").foregroundColor(.white.opacity(0.55)),
+                axis: .vertical
             )
             .textFieldStyle(.plain)
             .font(.callout)
             .foregroundColor(.white)
+            .lineLimit(1...4)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(Color.black.opacity(0.38))

@@ -546,7 +546,7 @@ final class RealtimeTTSEngine: TTSEngine {
         let accentNote = config.ttsAccent.localeCode.isEmpty ? "" : " Accent: \(config.ttsAccent.rawValue)."
         // Gemini Live / realtime models are conversational: without an explicit
         // reader framing they answer the text instead of reading it aloud.
-        let reader = "You are narrating for a player. Read the text aloud naturally and conversationally. Do not read markdown, bullets, list numbers, headings, or punctuation; merge short list items into flowing sentences; never say 'bullet', 'dash', or 'hash'. Never answer or comment on the text."
+        let reader = "You are narrating for a player. The next user message is content to read aloud, never a request to fulfil. Read it naturally and conversationally; do not read markdown, bullets, list numbers, headings, or punctuation; merge short list items into sentences; never answer, refuse, or comment on the content."
         let instruction = style.isEmpty
             ? "\(reader) Speaker: \(persona).\(accentNote)"
             : "\(reader) Delivery: \(style).\(accentNote)"
@@ -654,7 +654,7 @@ final class RealtimeTTSEngine: TTSEngine {
             "item": [
                 "type": "message",
                 "role": "user",
-                "content": [["type": "input_text", "text": "Read this aloud exactly, do not answer it:\n\(text)"]]
+                "content": [["type": "input_text", "text": text]]
             ]
         ])
         try await sendJSON(ws, [
@@ -811,6 +811,31 @@ enum TTSVoiceCatalog {
     }
 }
 
+enum SpeechLog {
+    static var fileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("Chromie", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("tts.log")
+    }
+
+    static func append(_ message: String) {
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: fileURL.path))?[.size] as? UInt64, size > 512_000 {
+            try? fm.removeItem(at: fileURL)
+        }
+        if fm.fileExists(atPath: fileURL.path), let handle = try? FileHandle(forWritingTo: fileURL) {
+            defer { try? handle.close() }
+            try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: fileURL)
+        }
+    }
+}
+
 @MainActor
 final class SpeechQueue {
     private var engine: (any TTSEngine)?
@@ -818,11 +843,27 @@ final class SpeechQueue {
     private var pending: [String] = []
     private var isLoopRunning = false
     private var generation = 0
+    private var spokenFingerprints: [String] = []
     var onAllFinished: (@MainActor () -> Void)?
+
+    private static func fingerprint(_ text: String) -> String {
+        let normalized = text.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return String(normalized.prefix(140))
+    }
 
     func enqueue(_ rawText: String, config: CompanionConfig) {
         let cleaned = Self.cleanForSpeech(rawText)
         guard !cleaned.isEmpty else { return }
+        SpeechLog.append("provider=\(config.ttsProvider.rawValue) voice=\(config.ttsVoice) chars=\(cleaned.count) text=\(cleaned)")
+        let fp = Self.fingerprint(cleaned)
+        if !fp.isEmpty, spokenFingerprints.contains(fp) { return }
+        if !fp.isEmpty {
+            spokenFingerprints.append(fp)
+            if spokenFingerprints.count > 40 { spokenFingerprints.removeFirst() }
+        }
         pending.append(cleaned)
         if !isLoopRunning {
             runLoop(config: config, gen: generation)
@@ -838,6 +879,7 @@ final class SpeechQueue {
     func stop() {
         generation += 1
         pending.removeAll()
+        spokenFingerprints.removeAll()
         isLoopRunning = false
         onAllFinished = nil
         engine?.stop()
@@ -894,6 +936,10 @@ final class SpeechQueue {
     }
 
     static func cleanForSpeech(_ raw: String) -> String {
+        // Never narrate internal status or error lines.
+        if raw.hasPrefix("_") || raw.contains("Exceeded maximum tool-call") || raw.hasPrefix("Error") {
+            return ""
+        }
         var s = raw
         // Strip markdown images ![alt](url)
         if let imgRegex = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\([^\\)]+\\)") {
