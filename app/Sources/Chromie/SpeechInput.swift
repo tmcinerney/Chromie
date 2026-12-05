@@ -299,14 +299,14 @@ final class SpeechInput: NSObject, ObservableObject {
     /// Rejects very short or silent clips before they reach a model that would
     /// otherwise hallucinate a transcript from noise.
     private static func hasAudibleSpeech(_ url: URL) -> Bool {
-        guard let file = try? AVAudioFile(forReading: url) else { return false }
+        guard let file = try? AVAudioFile(forReading: url) else { return true }
         let frames = AVAudioFrameCount(file.length)
         guard frames > 0 else { return false }
         let duration = Double(frames) / file.fileFormat.sampleRate
         guard duration >= 0.2 else { return false }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
               (try? file.read(into: buffer)) != nil,
-              let channel = buffer.floatChannelData?[0] else { return false }
+              let channel = buffer.floatChannelData?[0] else { return true }
         var sum: Float = 0
         for i in 0..<Int(buffer.frameLength) { sum += channel[i] * channel[i] }
         let rms = sqrt(sum / Float(max(1, buffer.frameLength)))

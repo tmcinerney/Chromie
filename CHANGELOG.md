@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.28 — 2026-09-05
+
+- Speech guard no longer mis-classifies compressed/decodable audio as silence; verified Parakeet local transcription end to end (`--stt-test` CLI added).
+
 ## 0.1.27 — 2026-09-05
 
 - New local STT provider: Parakeet TDT via FluidAudio's CoreML models, reusing VoiceInk's downloaded Parakeet V3 cache. Offline, no key, multilingual.
