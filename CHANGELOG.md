@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.18 — 2026-09-05
+
+- Add-ons actions menu no longer nests submenus (submenu opened then closed immediately); actions are flat and name the client.
+- Header glyphs use per-symbol sizes so the chat/gear icon no longer looks oversized next to the lock and close buttons.
+
 ## 0.1.17 — 2026-09-05
 
 - Voice input shows the macOS default input device with a Sound Settings shortcut; silence threshold relaxed (0.2 s / RMS 0.001) after "No speech detected" false negatives.

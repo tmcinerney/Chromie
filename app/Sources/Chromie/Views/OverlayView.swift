@@ -137,6 +137,7 @@ struct OverlayView: View {
 
                 ChromeIconButton(
                     systemName: state.isClickThrough ? "lock.fill" : "lock.open",
+                    size: 14,
                     tint: state.isClickThrough ? .orange : .secondary,
                     helpText: state.isClickThrough ? "Click-through ON (⌘⇧L or menu bar to unlock)" : "Enable click-through mode (⌘⇧L)"
                 ) {
@@ -145,6 +146,7 @@ struct OverlayView: View {
 
                 ChromeIconButton(
                     systemName: state.showSettings ? "bubble.left.and.bubble.right" : "gearshape",
+                    size: 13,
                     tint: state.showSettings ? Chrome.gold : .secondary,
                     helpText: state.showSettings ? "Back to chat (⌘,)" : "Settings (⌘,)"
                 ) {
@@ -155,6 +157,7 @@ struct OverlayView: View {
 
                 ChromeIconButton(
                     systemName: state.isCollapsed ? "chevron.up" : "minus",
+                    size: 13,
                     helpText: state.isCollapsed ? "Expand overlay" : "Collapse to title bar"
                 ) {
                     state.toggleCollapsed()
@@ -162,6 +165,7 @@ struct OverlayView: View {
 
                 ChromeIconButton(
                     systemName: "xmark.circle.fill",
+                    size: 14,
                     helpText: "Hide overlay"
                 ) {
                     state.setOverlayVisible(false)

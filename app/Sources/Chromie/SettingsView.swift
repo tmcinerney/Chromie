@@ -89,21 +89,27 @@ struct SettingsView: View {
     private var addonsMenu: some View {
         Menu {
             ForEach(state.wowClients) { client in
-                Menu(client.name) {
-                    Button("Enable for all characters") {
-                        _ = try? AddonInstaller.enableForAllCharacters(client)
-                        state.addonNotice = "Enabled Chromie for \(client.name) characters."
-                    }
-                    Button("Reinstall") { state.installAddon(client) }
-                    Button("Disable for all characters") {
-                        _ = try? AddonInstaller.disableForAllCharacters(client)
-                        state.addonNotice = "Disabled Chromie for \(client.name) characters."
-                    }
-                    if AddonInstaller.version(inAddon: client.addonURL) != nil {
-                        Divider()
-                        Button("Remove…", role: .destructive) {
-                            state.pendingAddonRemoval = client
-                        }
+                Button("Enable \(client.name) for all characters") {
+                    _ = try? AddonInstaller.enableForAllCharacters(client)
+                    state.addonNotice = "Enabled Chromie for \(client.name) characters."
+                }
+            }
+            ForEach(state.wowClients) { client in
+                Button("Disable \(client.name) for all characters") {
+                    _ = try? AddonInstaller.disableForAllCharacters(client)
+                    state.addonNotice = "Disabled Chromie for \(client.name) characters."
+                }
+            }
+            Divider()
+            ForEach(state.wowClients) { client in
+                Button("Reinstall \(client.name)") { state.installAddon(client) }
+            }
+            let removable = state.wowClients.filter { AddonInstaller.version(inAddon: $0.addonURL) != nil }
+            if !removable.isEmpty {
+                Divider()
+                ForEach(removable) { client in
+                    Button("Remove \(client.name)…", role: .destructive) {
+                        state.pendingAddonRemoval = client
                     }
                 }
             }

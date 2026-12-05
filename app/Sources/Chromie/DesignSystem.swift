@@ -25,6 +25,7 @@ enum Chrome {
 /// (chat bubbles vs. gear vs. lock) shift neighbors when the icon changes.
 struct ChromeIconButton: View {
     let systemName: String
+    var size: CGFloat = Chrome.iconFontSize
     var tint: Color = .secondary
     var helpText: String = ""
     var action: () -> Void
@@ -32,7 +33,7 @@ struct ChromeIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: Chrome.iconFontSize, weight: .medium))
+                .font(.system(size: size, weight: .medium))
                 .foregroundColor(tint)
                 .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
                 .contentShape(Rectangle())
