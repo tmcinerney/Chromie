@@ -31,14 +31,22 @@ struct InfoHelpBadge: View {
 
 struct SettingsSection<Content: View>: View {
     let title: String
+    var helpID: String? = nil
+    var helpText: String? = nil
+    var helpState: CompanionState? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.caption.weight(.bold))
-                .foregroundColor(Chrome.gold.opacity(0.9))
-                .textCase(.uppercase)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(Chrome.gold.opacity(0.9))
+                    .textCase(.uppercase)
+                if let helpID, let helpText, let helpState {
+                    InfoHelpBadge(id: helpID, text: helpText, state: helpState)
+                }
+            }
             content()
         }
         .padding(10)
@@ -56,7 +64,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case persona = "Persona"
     case ai = "AI"
     case voice = "Voice"
-    case addons = "Add-ons"
     case hud = "HUD"
     case wow = "WoW"
 
@@ -67,7 +74,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .persona: return "person.crop.circle"
         case .ai: return "cpu"
         case .voice: return "waveform"
-        case .addons: return "puzzlepiece.extension"
         case .hud: return "macwindow"
         case .wow: return "gamecontroller"
         }
@@ -592,7 +598,12 @@ struct SettingsView: View {
                     }
 
                     if state.settingsTab == .voice {
-                        SettingsSection(title: "Voice Input (Speech to Text)") {
+                        SettingsSection(
+                            title: "Voice Input (Speech to Text)",
+                            helpID: "stt",
+                            helpText: "The mic button next to Ask starts/stops recording. Apple Speech is free and on-device; Gemini accepts WAV inline; OpenAI-compatible endpoints use /audio/transcriptions.",
+                            helpState: state
+                        ) {
                             HStack {
                                 Text("Provider")
                                     .font(.callout)
@@ -619,18 +630,25 @@ struct SettingsView: View {
 
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Language (BCP-47)")
+                                    Text("Recognizer language")
                                         .font(.caption.weight(.semibold))
                                         .foregroundColor(.secondary)
-                                    TextField("en-US", text: $state.config.sttLanguage)
-                                        .textFieldStyle(.roundedBorder)
+                                    Picker("Recognizer language", selection: $state.config.sttLanguage) {
+                                        ForEach(SpeechLanguage.all) { lang in
+                                            Text(lang.label).tag(lang.id)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
                                 }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Model (blank = \(state.config.sttProvider.defaultModel.isEmpty ? "provider default" : state.config.sttProvider.defaultModel))")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.secondary)
-                                    TextField(state.config.sttProvider.defaultModel, text: $state.config.sttModel)
-                                        .textFieldStyle(.roundedBorder)
+                                if state.config.sttProvider != .apple {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Model (blank = \(state.config.sttProvider.defaultModel))")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                        TextField(state.config.sttProvider.defaultModel, text: $state.config.sttModel)
+                                            .textFieldStyle(.roundedBorder)
+                                    }
                                 }
                             }
 
@@ -654,15 +672,16 @@ struct SettingsView: View {
                                 }
                             }
 
-                            Text("Tip: the mic button next to the Ask bar starts/stops recording. Apple Speech is free and on-device; Gemini accepts WAV inline; OpenAI-compatible endpoints use /audio/transcriptions.")
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.5))
-                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 
-                    if state.settingsTab == .addons {
-                        SettingsSection(title: "WoW Add-ons") {
+                    if state.settingsTab == .wow {
+                        SettingsSection(
+                            title: "Add-ons",
+                            helpID: "wowAddons",
+                            helpText: "Installs the Chromie addon (chat tab, /ask, /way) into detected WoW clients and enables it per character. Removal only touches this addon; chat history stays in ~/Library/Application Support/Chromie.",
+                            helpState: state
+                        ) {
                             HStack {
                                 Text("Bundled addon: Chromie \(AddonInstaller.bundledVersion() ?? "not bundled")")
                                     .font(.caption)
@@ -674,10 +693,6 @@ struct SettingsView: View {
                                     .foregroundColor(Chrome.gold)
                             }
 
-                            Toggle("Also delete SavedVariables when removing", isOn: $state.deleteAddonSavedVariables)
-                                .font(.caption)
-                                .foregroundColor(.white.opacity(0.7))
-
                             if state.wowClients.isEmpty {
                                 Text("No World of Warcraft installs found under /Applications, ~/Applications, or ~/Games.")
                                     .font(.caption2)
@@ -686,6 +701,8 @@ struct SettingsView: View {
 
                             ForEach(state.wowClients) { client in
                                 let installed = AddonInstaller.version(inAddon: client.addonURL)
+                                let bundled = AddonInstaller.bundledVersion()
+                                let upToDate = installed != nil && installed == bundled
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         Text(client.name)
@@ -693,27 +710,45 @@ struct SettingsView: View {
                                             .foregroundColor(.white.opacity(0.9))
                                         Text(installed.map { "v\($0)" } ?? "not installed")
                                             .font(.caption2)
-                                            .foregroundColor(installed == nil ? .orange : .green)
+                                            .foregroundColor(installed == nil ? .orange : (upToDate ? .green : .yellow))
                                         Spacer()
-                                        Button(installed == nil ? "Install" : "Update") {
-                                            state.installAddon(client)
+
+                                        if let installed {
+                                            if upToDate {
+                                                Text("Up to date")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.green.opacity(0.85))
+                                            } else {
+                                                Button("Update") { state.installAddon(client) }
+                                                    .buttonStyle(GoldProminentButtonStyle())
+                                            }
+                                        } else {
+                                            Button("Install") { state.installAddon(client) }
+                                                .buttonStyle(GoldProminentButtonStyle())
                                         }
-                                        .buttonStyle(GoldProminentButtonStyle())
-                                        if installed != nil {
-                                            Button("Enable") {
+
+                                        Menu {
+                                            Button("Enable for all characters") {
                                                 _ = try? AddonInstaller.enableForAllCharacters(client)
                                                 state.addonNotice = "Enabled Chromie for \(client.name) characters."
                                             }
-                                            .font(.caption2)
-                                            .buttonStyle(.plain)
-                                            .foregroundColor(Chrome.gold)
-                                            Button("Remove") {
-                                                state.removeAddon(client)
+                                            Button("Reinstall") { state.installAddon(client) }
+                                            if installed != nil {
+                                                Divider()
+                                                Button("Remove…", role: .destructive) {
+                                                    state.pendingAddonRemoval = client
+                                                }
                                             }
-                                            .font(.caption2)
-                                            .buttonStyle(.plain)
-                                            .foregroundColor(.red.opacity(0.85))
+                                        } label: {
+                                            Image(systemName: "ellipsis.circle")
+                                                .font(.system(size: Chrome.iconFontSize, weight: .medium))
+                                                .foregroundColor(.secondary)
+                                                .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
+                                                .contentShape(Rectangle())
                                         }
+                                        .menuStyle(.borderlessButton)
+                                        .fixedSize()
+                                        .help("More actions")
                                     }
                                     Text(client.root.path)
                                         .font(.caption2)
@@ -724,6 +759,27 @@ struct SettingsView: View {
                                 .padding(.vertical, 2)
                             }
 
+                            .confirmationDialog(
+                                "Remove Chromie addon?",
+                                isPresented: Binding(
+                                    get: { state.pendingAddonRemoval != nil },
+                                    set: { if !$0 { state.pendingAddonRemoval = nil } }
+                                ),
+                                presenting: state.pendingAddonRemoval
+                            ) { client in
+                                Button("Remove addon", role: .destructive) {
+                                    state.removeAddon(client, deleteSavedVariables: false)
+                                    state.pendingAddonRemoval = nil
+                                }
+                                Button("Remove addon + SavedVariables", role: .destructive) {
+                                    state.removeAddon(client, deleteSavedVariables: true)
+                                    state.pendingAddonRemoval = nil
+                                }
+                                Button("Cancel", role: .cancel) { state.pendingAddonRemoval = nil }
+                            } message: { client in
+                                Text("Removes AddOns/Chromie from \(client.name). SavedVariables hold Chromie's in-game context (last ask, character snapshot).")
+                            }
+
                             if let notice = state.addonNotice {
                                 Text(notice)
                                     .font(.caption2)
@@ -731,10 +787,6 @@ struct SettingsView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
 
-                            Text("Installs the Chromie addon (chat tab, /ask, /way) and enables it in each character's AddOns.txt. Removing only touches this addon; your chats stay in ~/Library/Application Support/Chromie.")
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.5))
-                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 

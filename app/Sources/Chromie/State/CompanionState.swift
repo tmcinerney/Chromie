@@ -40,7 +40,7 @@ final class CompanionState: ObservableObject {
     @Published var voiceStatus: String?
     @Published var wowClients: [WoWClient] = []
     @Published var addonNotice: String?
-    @Published var deleteAddonSavedVariables: Bool = false
+    @Published var pendingAddonRemoval: WoWClient?
     @Published var focusedEntryIndex: Int = -1
     @Published var activeHelpID: String?
     @Published var isHoveringOverlay: Bool = false
@@ -327,9 +327,9 @@ final class CompanionState: ObservableObject {
         }
     }
 
-    func removeAddon(_ client: WoWClient) {
+    func removeAddon(_ client: WoWClient, deleteSavedVariables: Bool) {
         do {
-            let removed = try AddonInstaller.remove(client, deleteSavedVariables: deleteAddonSavedVariables)
+            let removed = try AddonInstaller.remove(client, deleteSavedVariables: deleteSavedVariables)
             addonNotice = removed ? "Removed Chromie from \(client.name)." : "Nothing to remove in \(client.name)."
         } catch {
             addonNotice = "Remove failed: \(error.localizedDescription)"

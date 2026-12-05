@@ -13,7 +13,7 @@ enum STTProvider: String, CaseIterable, Identifiable {
     var defaultModel: String {
         switch self {
         case .apple: return ""
-        case .gemini: return "gemini-2.0-flash"
+        case .gemini: return "gemini-3.5-flash-lite"
         case .openai: return "whisper-1"
         case .custom: return "whisper-1"
         }
@@ -31,6 +31,26 @@ enum STTProvider: String, CaseIterable, Identifiable {
             return "Any OpenAI-compatible /audio/transcriptions endpoint (Bifrost, llama.cpp server, vLLM)."
         }
     }
+}
+
+struct SpeechLanguage: Identifiable, Hashable {
+    let id: String
+    let name: String
+    var label: String { "\(name) — \(id)" }
+
+    static let all: [SpeechLanguage] = [
+        .init(id: "en-US", name: "English (US)"),
+        .init(id: "en-GB", name: "English (UK)"),
+        .init(id: "en-AU", name: "English (AU)"),
+        .init(id: "es-ES", name: "Spanish (Spain)"),
+        .init(id: "fr-FR", name: "French"),
+        .init(id: "de-DE", name: "German"),
+        .init(id: "it-IT", name: "Italian"),
+        .init(id: "pt-BR", name: "Portuguese (Brazil)"),
+        .init(id: "ja-JP", name: "Japanese"),
+        .init(id: "ko-KR", name: "Korean"),
+        .init(id: "zh-CN", name: "Chinese (Simplified)"),
+    ]
 }
 
 /// Records a short WAV clip and transcribes it with the configured provider.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 — 2026-12-04
+
+- Settings cleanup: section help via `SettingsSection` badge slot; Voice Input tip moved to a help badge; model field hidden for Apple Speech; recognizer language is a BCP-47 picker matching the accent picker.
+- Gemini speech-to-text default is `gemini-3.5-flash-lite`.
+- Add-ons moved into the WoW tab; rows now choose Install/Update/Up-to-date automatically, secondary actions live in an ellipsis menu, and removal (with optional SavedVariables) is confirmed in a dialog.
+
 ## 0.1.6 — 2026-12-04
 
 - Fix per-character enabling for nested `WTF/Account/<account>/<realm>/<character>/AddOns.txt`.
