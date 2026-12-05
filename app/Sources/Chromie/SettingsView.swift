@@ -534,12 +534,19 @@ struct SettingsView: View {
                     }
 
                     HStack {
-                        Text("Accent")
-                            .font(.callout)
+                        HStack(spacing: 4) {
+                            Text("Accent")
+                                .font(.callout)
+                            InfoHelpBadge(
+                                id: "ttsAccent",
+                                text: "Accent applies to text-to-speech only: it picks the matching system voice and biases delivery. It does not change which language the microphone understands.",
+                                state: state
+                            )
+                        }
                         Spacer()
                         Picker("TTS Accent", selection: $state.config.ttsAccent) {
                             ForEach(TTSAccent.allCases) { a in
-                                Text(a.rawValue).tag(a)
+                                Text(a.label).tag(a)
                             }
                         }
                         .labelsHidden()
@@ -630,9 +637,16 @@ struct SettingsView: View {
 
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Recognizer language")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.secondary)
+                                    HStack(spacing: 4) {
+                                        Text("Recognizer language")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                        InfoHelpBadge(
+                                            id: "sttLanguage",
+                                            text: "Language spoken into the microphone for speech-to-text. Independent of the TTS accent; same BCP-47 codes, different direction.",
+                                            state: state
+                                        )
+                                    }
                                     Picker("Recognizer language", selection: $state.config.sttLanguage) {
                                         ForEach(SpeechLanguage.all) { lang in
                                             Text(lang.label).tag(lang.id)
@@ -708,7 +722,7 @@ struct SettingsView: View {
                                         Text(client.name)
                                             .font(.caption.weight(.semibold))
                                             .foregroundColor(.white.opacity(0.9))
-                                        Text(installed.map { "v\($0)" } ?? "not installed")
+                                        Text(installed.map { upToDate ? "v\($0)" : "v\($0) → v\(bundled ?? "?")" } ?? "not installed")
                                             .font(.caption2)
                                             .foregroundColor(installed == nil ? .orange : (upToDate ? .green : .yellow))
                                         Spacer()
@@ -719,7 +733,7 @@ struct SettingsView: View {
                                                     .font(.caption2)
                                                     .foregroundColor(.green.opacity(0.85))
                                             } else {
-                                                Button("Update") { state.installAddon(client) }
+                                                Button("Update to \(bundled ?? "latest")") { state.installAddon(client) }
                                                     .buttonStyle(GoldProminentButtonStyle())
                                             }
                                         } else {

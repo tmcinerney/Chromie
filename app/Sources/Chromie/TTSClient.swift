@@ -10,6 +10,18 @@ enum TTSAccent: String, CaseIterable, Identifiable, Codable {
 
     var id: String { rawValue }
 
+    /// Shared "Language (Region) · code" naming so the accent and the speech
+    /// recognizer read as one system. Raw values stay stable for persistence.
+    var label: String {
+        switch self {
+        case .auto: return "Auto (match voice)"
+        case .enGB: return "English (UK) · en-GB"
+        case .enUS: return "English (US) · en-US"
+        case .enAU: return "English (AU) · en-AU"
+        case .enIN: return "English (India) · en-IN"
+        }
+    }
+
     var localeCode: String {
         switch self {
         case .auto: return ""
@@ -27,6 +39,7 @@ enum TTSProvider: String, CaseIterable, Identifiable, Codable {
     case gemini = "Gemini"
     case custom = "Custom"
     case realtime = "Realtime (WebSocket)"
+    case geminiLive = "Gemini Live (direct)"
 
     var id: String { rawValue }
 
@@ -35,7 +48,8 @@ enum TTSProvider: String, CaseIterable, Identifiable, Codable {
         case .system: return ""
         case .openai, .custom: return "gpt-4o-mini-tts"
         case .gemini: return "gemini-2.5-flash-preview-tts"
-        case .realtime: return "gemini-4-live"
+        case .realtime: return "openai/gpt-realtime"
+        case .geminiLive: return "gemini-2.0-flash-live-001"
         }
     }
 
@@ -43,7 +57,7 @@ enum TTSProvider: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .system: return ""
         case .openai, .custom: return "nova"
-        case .gemini, .realtime: return "Kore"
+        case .gemini, .realtime, .geminiLive: return "Kore"
         }
     }
 }
@@ -444,7 +458,12 @@ final class PCMStreamPlayer {
 
 @MainActor
 final class RealtimeTTSEngine: TTSEngine {
+    private let directGemini: Bool
     private let streamPlayer = PCMStreamPlayer()
+
+    init(directGemini: Bool) {
+        self.directGemini = directGemini
+    }
     private var activeTask: URLSessionWebSocketTask?
     private var streamLoopTask: Task<Void, Never>?
 
@@ -454,9 +473,10 @@ final class RealtimeTTSEngine: TTSEngine {
         let baseRaw = config.ttsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBase = !baseRaw.isEmpty ? baseRaw : config.customBaseURL
         let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveKey = !keyRaw.isEmpty
-            ? keyRaw
-            : (config.profiles[LLMProvider.custom.rawValue]?.apiKey ?? config.apiKey)
+        let geminiKey = Keychain.string(for: "llm.gemini") ?? config.profiles[LLMProvider.gemini.rawValue]?.apiKey ?? ""
+        let effectiveKey = directGemini
+            ? (!keyRaw.isEmpty ? keyRaw : geminiKey)
+            : (!keyRaw.isEmpty ? keyRaw : (config.profiles[LLMProvider.custom.rawValue]?.apiKey ?? config.apiKey))
 
         let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? TTSProvider.realtime.defaultModel
@@ -465,7 +485,21 @@ final class RealtimeTTSEngine: TTSEngine {
             ? TTSProvider.realtime.defaultVoice
             : config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let wsURL = try buildWebSocketURL(base: effectiveBase, model: model)
+        if directGemini && effectiveKey.isEmpty {
+            throw LLMError.invalidResponse("Gemini Live needs a Gemini API key (Voice tab override or the Gemini provider key).")
+        }
+        let wsURL: URL
+        if directGemini {
+            guard let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(effectiveKey)") else {
+                throw LLMError.invalidURL(model)
+            }
+            wsURL = url
+        } else {
+            wsURL = try buildWebSocketURL(base: effectiveBase, model: model)
+            if !wsURL.absoluteString.contains("BidiGenerateContent"), model.lowercased().contains("gemini") {
+                throw LLMError.invalidResponse("This gateway's /v1/realtime only proxies OpenAI, Azure, or Nova Sonic sessions — Gemini Live is not supported there. Pick a realtime model like openai/gpt-realtime, or use the \"Gemini Live (direct)\" provider.")
+            }
+        }
         var request = URLRequest(url: wsURL)
         request.timeoutInterval = 30
         if !effectiveKey.isEmpty {
@@ -869,7 +903,8 @@ enum TTSEngineFactory {
         case .openai: return OpenAICompatTTSEngine(isCustom: false)
         case .gemini: return GeminiTTSEngine()
         case .custom: return OpenAICompatTTSEngine(isCustom: true)
-        case .realtime: return RealtimeTTSEngine()
+        case .realtime: return RealtimeTTSEngine(directGemini: false)
+        case .geminiLive: return RealtimeTTSEngine(directGemini: true)
         }
     }
 }

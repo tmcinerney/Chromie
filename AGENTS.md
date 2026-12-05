@@ -47,7 +47,7 @@ No test target yet; adding one under `app/Tests/ChromieTests` is welcome (pure p
 ## Release
 
 - Version comes from the **git tag** (`v0.1.2` → `0.1.2`); `app/Info.plist.template` holds `@VERSION@`.
-- CI (`.github/workflows/ci-release.yml`) builds both arches, signs with Developer ID when secrets exist, notarizes + staples the DMG, publishes a GitHub release with the addon zip.
+- CI (`.github/workflows/ci-release.yml`) builds both arches, signs with Developer ID when secrets exist, notarizes + staples the `.app`, then signs/notarizes/staples the DMG, and publishes a GitHub release with the addon zip. `spctl` checks: `--type exec` for the app, `--type open --context context:primary-signature` for the DMG. Signed builds abort if `NOTARY_PROFILE` is missing.
 - Required repo secrets: `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `DEVELOPER_TEAM_ID`. Team is `KMWQ959CHU`; identity string `Developer ID Application: Travers McInerney (KMWQ959CHU)`.
 - Local signing is optional; this Mac has no installed identity by default. `scripts/setup-notarization.sh <apple-id> <team-id>` stores a `notarytool` profile.
 - Homebrew: cask lives in `tmcinerney/homebrew-tap` (`Casks/chromie.rb`), bumped by `.github/workflows/update-chromie-cask.yml` from release digests.

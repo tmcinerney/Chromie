@@ -20,6 +20,11 @@ DMG="$OUT/Chromie-$VERSION-macOS.dmg"
 
 cd "$ROOT"
 
+if [[ "$SIGN_IDENTITY" != "-" && -z "$NOTARY_PROFILE" ]]; then
+    echo "error: CODESIGN_IDENTITY is set but NOTARY_PROFILE is empty; refusing to ship an unnotarized signed build" >&2
+    exit 1
+fi
+
 echo "==> Building universal binary"
 swift build -c release --arch arm64 --scratch-path app/.build/arm64 --package-path app
 swift build -c release --arch x86_64 --scratch-path app/.build/x86_64 --package-path app
@@ -49,6 +54,17 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
 else
     echo "==> Ad-hoc signing (set CODESIGN_IDENTITY for a distributable build)"
     codesign --force --deep --sign - "$APP"
+fi
+
+if [[ "$SIGN_IDENTITY" != "-" && -n "$NOTARY_PROFILE" ]]; then
+    echo "==> Notarizing the .app (ticket for offline Gatekeeper)"
+    APP_ZIP="$OUT/Chromie.zip"
+    ditto -c -k --keepParent "$APP" "$APP_ZIP"
+    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
+    spctl --assess --type exec -vv "$APP"
+    rm -f "$APP_ZIP"
 fi
 
 echo "==> Packaging DMG"

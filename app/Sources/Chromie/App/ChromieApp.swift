@@ -59,6 +59,45 @@ struct SlimScrollbars: NSViewRepresentable {
     }
 }
 
+struct ChromieMenu: View {
+    @ObservedObject var state: CompanionState
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(state.shouldShowOverlay ? "Hide Overlay (⌘⇧B)" : "Show Overlay (⌘⇧B)") {
+            state.toggleOverlay()
+        }
+        Button(state.isWatching ? "Pause Log Watcher" : "Start Log Watcher") {
+            state.toggleWatching()
+        }
+        Button(state.isClickThrough ? "Disable Click-Through (⌘⇧L)" : "Enable Click-Through (⌘⇧L)") {
+            state.toggleClickThrough()
+        }
+        Button("Snap Screenshot") {
+            state.snapScreenshot()
+        }
+        Button("Settings...") {
+            state.showSettings = true
+            state.setOverlayVisible(true)
+        }
+        Button("New Chat") {
+            state.newChat()
+            state.isPinnedVisible = true
+            state.setOverlayVisible(true)
+        }
+        Divider()
+        Button("About Chromie") {
+            openWindow(id: "about")
+        }
+        Button("Clear History") {
+            state.clearHistory()
+        }
+        Button("Quit") {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}
+
 @main
 struct ChromieApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -66,34 +105,12 @@ struct ChromieApp: App {
 
     var body: some Scene {
         MenuBarExtra("Chromie", systemImage: "hourglass.circle.fill") {
-            Button(state.shouldShowOverlay ? "Hide Overlay (⌘⇧B)" : "Show Overlay (⌘⇧B)") {
-                state.toggleOverlay()
-            }
-            Button(state.isWatching ? "Pause Log Watcher" : "Start Log Watcher") {
-                state.toggleWatching()
-            }
-            Button(state.isClickThrough ? "Disable Click-Through (⌘⇧L)" : "Enable Click-Through (⌘⇧L)") {
-                state.toggleClickThrough()
-            }
-            Button("Snap Screenshot") {
-                state.snapScreenshot()
-            }
-            Button("Settings...") {
-                state.showSettings = true
-                state.setOverlayVisible(true)
-            }
-            Button("New Chat") {
-                state.newChat()
-                state.isPinnedVisible = true
-                state.setOverlayVisible(true)
-            }
-            Divider()
-            Button("Clear History") {
-                state.clearHistory()
-            }
-            Button("Quit") {
-                NSApplication.shared.terminate(nil)
-            }
+            ChromieMenu(state: state)
         }
+
+        Window("About Chromie", id: "about") {
+            AboutView()
+        }
+        .windowResizability(.contentSize)
     }
 }

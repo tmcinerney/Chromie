@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.9 — 2026-12-05
+
+- TTS: new "Gemini Live (direct)" provider (Google BidiGenerateContent WebSocket, Gemini key); Realtime now defaults to `openai/gpt-realtime` and refuses Gemini models with an explanation, since gateway `/v1/realtime` only proxies OpenAI/Azure/Nova Sonic.
+- Language naming unified as "English (UK) · en-GB" across TTS accent and speech recognizer, with help badges explaining the difference.
+- Add-ons: update affordance shows `v0.1.5 → v0.1.9` and a versioned "Update to 0.1.9" label.
+
+## 0.1.8 — 2026-12-05
+
+- Release: notarize + staple the `.app` before packaging the DMG (offline Gatekeeper for copied-out apps), assert `spctl --assess --type exec` on the app, and fail closed when a signed build has no notary profile.
+- About window (menu bar → About Chromie): version/build, bundled addon version, macOS/arch, provider, chat-log and data paths, GitHub/Releases/Issues links, Copy Diagnostics.
+
 ## 0.1.7 — 2026-12-04
 
 - Settings cleanup: section help via `SettingsSection` badge slot; Voice Input tip moved to a help badge; model field hidden for Apple Speech; recognizer language is a BCP-47 picker matching the accent picker.

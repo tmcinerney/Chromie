@@ -36,12 +36,13 @@ enum STTProvider: String, CaseIterable, Identifiable {
 struct SpeechLanguage: Identifiable, Hashable {
     let id: String
     let name: String
-    var label: String { "\(name) — \(id)" }
+    var label: String { "\(name) · \(id)" }
 
     static let all: [SpeechLanguage] = [
         .init(id: "en-US", name: "English (US)"),
         .init(id: "en-GB", name: "English (UK)"),
         .init(id: "en-AU", name: "English (AU)"),
+        .init(id: "en-IN", name: "English (India)"),
         .init(id: "es-ES", name: "Spanish (Spain)"),
         .init(id: "fr-FR", name: "French"),
         .init(id: "de-DE", name: "German"),
