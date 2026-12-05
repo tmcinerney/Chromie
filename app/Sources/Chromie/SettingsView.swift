@@ -86,6 +86,12 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @ObservedObject var state: CompanionState
 
+    private func openPrivacyPane(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     private var addonsMenu: some View {
         Menu {
             ForEach(state.wowClients) { client in
@@ -978,6 +984,60 @@ struct SettingsView: View {
                     Divider().overlay(Color.white.opacity(0.08))
 
                     HStack(spacing: 8) {
+                        Image(systemName: "mic")
+                            .font(.system(size: 16))
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Microphone")
+                                .font(.callout)
+                            Text(state.micPermission)
+                                .font(.caption2)
+                                .foregroundColor(state.micPermission == "Granted" ? .green : .orange)
+                        }
+                        Spacer()
+                        Button(state.micPermission == "Granted" ? "Recheck" : "Allow") {
+                            if state.micPermission == "Granted" {
+                                state.refreshPermissions()
+                            } else if state.micPermission == "Not requested" {
+                                state.requestMicPermission()
+                            } else {
+                                openPrivacyPane("Privacy_Microphone")
+                            }
+                        }
+                        .buttonStyle(ChromeSecondaryButtonStyle())
+                        Button("Settings…") { openPrivacyPane("Privacy_Microphone") }
+                            .buttonStyle(ChromeSecondaryButtonStyle())
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 16))
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Speech Recognition")
+                                .font(.callout)
+                            Text(state.speechPermission)
+                                .font(.caption2)
+                                .foregroundColor(state.speechPermission == "Granted" ? .green : .orange)
+                        }
+                        Spacer()
+                        Button(state.speechPermission == "Granted" ? "Recheck" : "Allow") {
+                            if state.speechPermission == "Granted" {
+                                state.refreshPermissions()
+                            } else if state.speechPermission == "Not requested" {
+                                state.requestSpeechPermission()
+                            } else {
+                                openPrivacyPane("Privacy_SpeechRecognition")
+                            }
+                        }
+                        .buttonStyle(ChromeSecondaryButtonStyle())
+                        Button("Settings…") { openPrivacyPane("Privacy_SpeechRecognition") }
+                            .buttonStyle(ChromeSecondaryButtonStyle())
+                    }
+
+                    HStack(spacing: 8) {
                         Image(nsImage: Bundle.main.image(forResource: "AppIcon") ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
                             .resizable()
                             .frame(width: 28, height: 28)
@@ -1000,9 +1060,10 @@ struct SettingsView: View {
                                 .truncationMode(.tail)
                         }
                         Spacer()
-                        Button(state.hasScreenPermission ? "Recheck" : "Allow") {
+                        Button(state.hasScreenPermission ? "Recheck" : "Open Settings") {
                             if !state.hasScreenPermission {
                                 ScreenCapture.requestPermission()
+                                openPrivacyPane("Privacy_ScreenCapture")
                             }
                             state.refreshPermissions()
                         }

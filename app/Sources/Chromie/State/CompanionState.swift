@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import Speech
 import SwiftUI
 
 struct SlashCommandItem: Identifiable {
@@ -65,6 +66,8 @@ final class CompanionState: ObservableObject {
     @Published var ttsVoiceSearch: String = ""
     @Published var logDetectStatus: String?
     @Published var hasScreenPermission: Bool = ScreenCapture.hasPermission()
+    @Published var micPermission: String = CompanionState.micStatus()
+    @Published var speechPermission: String = CompanionState.speechStatus()
     @Published var pixelBridgeStatus: String = "Idle"
     @Published var speakingEntryID: UUID?
     @Published var copiedWayLabel: String?
@@ -422,9 +425,43 @@ final class CompanionState: ObservableObject {
         }
     }
 
+    static func micStatus() -> String {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return "Granted"
+        case .denied: return "Denied"
+        case .restricted: return "Restricted"
+        case .notDetermined: return "Not requested"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    static func speechStatus() -> String {
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: return "Granted"
+        case .denied: return "Denied"
+        case .restricted: return "Restricted"
+        case .notDetermined: return "Not requested"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    func requestMicPermission() {
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
+            Task { @MainActor in self?.micPermission = Self.micStatus() }
+        }
+    }
+
+    func requestSpeechPermission() {
+        SFSpeechRecognizer.requestAuthorization { [weak self] _ in
+            Task { @MainActor in self?.speechPermission = Self.speechStatus() }
+        }
+    }
+
     func refreshPermissions() {
         let wasGranted = hasScreenPermission
         hasScreenPermission = ScreenCapture.hasPermission()
+        micPermission = Self.micStatus()
+        speechPermission = Self.speechStatus()
         if hasScreenPermission && (!wasGranted || pixelBridgeStatus.hasPrefix("Halted")) {
             restartWatcher()
         }

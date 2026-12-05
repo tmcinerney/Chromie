@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19 — 2026-09-05
+
+- Permissions UI: Microphone and Speech Recognition status/request rows; permission buttons now deep-link to the matching System Settings pane when already denied; screen-recording button opens the pane and refreshes.
+
 ## 0.1.18 — 2026-09-05
 
 - Add-ons actions menu no longer nests submenus (submenu opened then closed immediately); actions are flat and name the client.
