@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22 — 2026-09-05
+
+- Minimal HUD no longer reflows: header, session bar, and composer stay laid out and fade in/out on hover, so text stops jumping/scrolling when chrome hides.
+
 ## 0.1.21 — 2026-09-05
 
 - Narration: list markers, numbering, headings, blockquotes, code fences, emphasis, URLs, and written shorthand (e.g./i.e./%/&) are rewritten into flowing speech; line breaks become sentence pauses; realtime/Gemini-Live prompts explicitly forbid reading markup or announcing bullets.

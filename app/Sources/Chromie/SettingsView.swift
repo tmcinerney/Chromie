@@ -996,7 +996,7 @@ struct SettingsView: View {
                                 .foregroundColor(state.micPermission == "Granted" ? .green : .orange)
                         }
                         Spacer()
-                        Button(state.micPermission == "Granted" ? "Recheck" : "Allow") {
+                        Button(state.micPermission == "Granted" ? "Recheck" : (state.micPermission == "Not requested" ? "Allow" : "Open Settings")) {
                             if state.micPermission == "Granted" {
                                 state.refreshPermissions()
                             } else if state.micPermission == "Not requested" {
@@ -1006,8 +1006,6 @@ struct SettingsView: View {
                             }
                         }
                         .buttonStyle(ChromeSecondaryButtonStyle())
-                        Button("Settings…") { openPrivacyPane("Privacy_Microphone") }
-                            .buttonStyle(ChromeSecondaryButtonStyle())
                     }
 
                     HStack(spacing: 8) {
@@ -1023,7 +1021,7 @@ struct SettingsView: View {
                                 .foregroundColor(state.speechPermission == "Granted" ? .green : .orange)
                         }
                         Spacer()
-                        Button(state.speechPermission == "Granted" ? "Recheck" : "Allow") {
+                        Button(state.speechPermission == "Granted" ? "Recheck" : (state.speechPermission == "Not requested" ? "Allow" : "Open Settings")) {
                             if state.speechPermission == "Granted" {
                                 state.refreshPermissions()
                             } else if state.speechPermission == "Not requested" {
@@ -1033,8 +1031,6 @@ struct SettingsView: View {
                             }
                         }
                         .buttonStyle(ChromeSecondaryButtonStyle())
-                        Button("Settings…") { openPrivacyPane("Privacy_SpeechRecognition") }
-                            .buttonStyle(ChromeSecondaryButtonStyle())
                     }
 
                     HStack(spacing: 8) {
@@ -1063,8 +1059,6 @@ struct SettingsView: View {
                             state.refreshPermissions()
                         }
                         .buttonStyle(ChromeSecondaryButtonStyle())
-                        Button("Settings…") { openPrivacyPane("Privacy_ScreenCapture") }
-                            .buttonStyle(ChromeSecondaryButtonStyle())
                     }
                 }
                     }

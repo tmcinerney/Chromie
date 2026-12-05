@@ -73,7 +73,7 @@ struct OverlayView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showChrome {
+            Group {
                 HStack(spacing: Chrome.itemSpacing) {
                 HStack(spacing: 6) {
                     CharacterAvatarView(profile: state.character, size: 24)
@@ -177,6 +177,8 @@ struct OverlayView: View {
 
                 Divider().overlay(Color.white.opacity(0.12))
             }
+            .opacity(showChrome ? 1 : 0)
+            .allowsHitTesting(showChrome)
 
             if !state.isCollapsed {
                 if state.showSettings {
@@ -224,7 +226,7 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var chatContent: some View {
-        if showChrome {
+        Group {
             HStack(spacing: 8) {
             if state.isRenamingChat {
                 TextField("Chat title...", text: $state.renameDraft)
@@ -344,6 +346,8 @@ struct OverlayView: View {
 
         Divider().overlay(Chrome.dividerTint)
         }
+        .opacity(showChrome ? 1 : 0)
+        .allowsHitTesting(showChrome)
 
         if state.entries.isEmpty {
             VStack(spacing: 8) {
@@ -492,7 +496,7 @@ struct OverlayView: View {
                     }
                     .background(SlimScrollbars())
                     .padding(10)
-                    .padding(.bottom, (state.entries.count > 1 && showChrome) ? 26 : 0)
+                    .padding(.bottom, state.entries.count > 1 ? 26 : 0)
                 }
                 .onAppear {
                     state.focusedEntryIndex = state.entries.count - 1
@@ -535,7 +539,7 @@ struct OverlayView: View {
             }
         }
 
-        if showChrome {
+        Group {
             Divider().overlay(Color.white.opacity(0.12))
 
         if state.draftQuestion.hasPrefix("/") && !state.draftQuestion.contains(" ") {
@@ -657,6 +661,8 @@ struct OverlayView: View {
         .padding(.vertical, 8)
         .background(Color.black.opacity(0.25))
         }
+        .opacity(showChrome ? 1 : 0)
+        .allowsHitTesting(showChrome)
     }
 
     private func markdownText(_ raw: String) -> AttributedString {
