@@ -146,7 +146,7 @@ struct MarkdownBlocksView: View {
             guard let xv = Double(xs), let yv = Double(ys),
                   xv > 0, xv <= 100, yv > 0, yv <= 100 else { continue }
             out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
-            out += "[\(ns.substring(with: m.range))](bespoke-way:\(xs),\(ys))"
+            out += "[\(ns.substring(with: m.range))](chromie-way:\(xs),\(ys))"
             last = m.range.location + m.range.length
         }
         out += ns.substring(from: last)

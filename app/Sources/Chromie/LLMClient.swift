@@ -303,7 +303,7 @@ struct CompanionConfig {
         return CompanionConfig(
             provider: defaultProvider,
             profiles: loadedProfiles,
-            logPath: d.string(forKey: "logPath") ?? "/Applications/World of Warcraft/_forever_/Logs/WoWChatLog.txt",
+            logPath: d.string(forKey: "logPath") ?? MemoryStore.detectChatLogPath() ?? "/Applications/World of Warcraft/_retail_/Logs/WoWChatLog.txt",
             opacity: d.object(forKey: "opacity") != nil ? d.double(forKey: "opacity") : 0.92,
             fontScale: d.object(forKey: "fontScale") != nil ? d.double(forKey: "fontScale") : 1.0,
             autoShowOnAsk: d.object(forKey: "autoShowOnAsk") != nil ? d.bool(forKey: "autoShowOnAsk") : true,

@@ -144,6 +144,18 @@ struct PersistedMemory: Codable {
 }
 
 enum MemoryStore {
+    static func detectChatLogPath() -> String? {
+        let base = URL(fileURLWithPath: "/Applications/World of Warcraft")
+        for flavor in ["_forever_", "_classic_era_", "_classic_", "_retail_", "_anniversary_"] {
+            let candidate = base
+                .appendingPathComponent(flavor)
+                .appendingPathComponent("Logs")
+                .appendingPathComponent("WoWChatLog.txt")
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate.path }
+        }
+        return nil
+    }
+
     static var fileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = base.appendingPathComponent("Chromie", isDirectory: true)

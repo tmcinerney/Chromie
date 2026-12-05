@@ -105,6 +105,7 @@ final class CompanionState: ObservableObject {
     }
 
     init() {
+        LegacyMigration.runIfNeeded()
         let mem = MemoryStore.load()
         self.sessions = mem.sessions
         self.activeSessionID = mem.activeSessionID ?? mem.sessions.first?.id ?? UUID()
@@ -1345,8 +1346,8 @@ struct OverlayView: View {
                                         } else {
                                             MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale)
                                                 .environment(\.openURL, OpenURLAction { url in
-                                                    guard url.scheme == "bespoke-way" else { return .systemAction }
-                                                    let pair = url.absoluteString.replacingOccurrences(of: "bespoke-way:", with: "")
+                                                    guard url.scheme == "chromie-way" else { return .systemAction }
+                                                    let pair = url.absoluteString.replacingOccurrences(of: "chromie-way:", with: "")
                                                     let parts = pair.split(separator: ",")
                                                     guard parts.count == 2 else { return .systemAction }
                                                     state.copyWay(

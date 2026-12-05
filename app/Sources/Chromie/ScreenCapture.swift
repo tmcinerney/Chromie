@@ -34,7 +34,7 @@ enum ScreenCapture {
     }
 
     static func captureWoWOrRegion() async -> (image: NSImage, jpegBase64: String)? {
-        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("bespoke_snap_\(UUID().uuidString).png")
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("chromie_snap_\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
         let wid = findWoWWindowID()
