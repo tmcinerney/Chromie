@@ -124,25 +124,27 @@ struct MarkdownBlocksView: View {
     /// Wraps bare map coordinates in a markdown link so they render as inline
     /// clickable waypoint chips (scheme is handled by the overlay's openURL).
     private static let coordRegex = try? NSRegularExpression(
-        pattern: "(?<![\\d.\\-–—])(\\d{1,2}(?:\\.\\d+)?)\\s*,\\s*(\\d{1,2}(?:\\.\\d+)?)(?![\\d.\\-–—])"
+        pattern: "(?<![\\d.\\-–—])(\\d{1,3}(?:\\.\\d+)?)\\s*,\\s*(\\d{1,3}(?:\\.\\d+)?)(?![\\d.\\-–—])"
     )
+    private static let parenCoordRegex = try? NSRegularExpression(
+        pattern: "\\(\\s*(\\d{1,3}(?:\\.\\d+)?)\\s*,\\s*(\\d{1,3}(?:\\.\\d+)?)\\s*\\)"
+    )
+    private static let inlineCodeRegex = try? NSRegularExpression(pattern: "`[^`]+`")
 
     static func linkifiedCoords(_ raw: String) -> String {
-        guard let parenRegex = coordRegex else { return raw }
-        // 1) "(36, 44)" → sentinel so the bare pass can't re-link it.
-        let parenPattern = "\\(\\s*(\\d{1,2}(?:\\.\\d+)?)\\s*,\\s*(\\d{1,2}(?:\\.\\d+)?)\\s*\\)"
-        var held: [(String, String)] = []
+        guard let bareRegex = coordRegex else { return raw }
+        var held: [String] = []
         var text = raw
-        if let regex = try? NSRegularExpression(pattern: parenPattern) {
+
+        func hold(_ regex: NSRegularExpression?, transform: (NSTextCheckingResult, NSString) -> String?) {
+            guard let regex else { return }
             let ns = text as NSString
             var out = ""
             var last = 0
             for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                let xs = ns.substring(with: m.range(at: 1))
-                let ys = ns.substring(with: m.range(at: 2))
-                guard let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 else { continue }
+                guard let replacement = transform(m, ns) else { continue }
                 out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
-                held.append((xs, ys))
+                held.append(replacement)
                 out += "\u{F8FF}\(held.count - 1)\u{F8FF}"
                 last = m.range.location + m.range.length
             }
@@ -150,11 +152,22 @@ struct MarkdownBlocksView: View {
             text = out
         }
 
+        // 0) Protect inline code spans from coordinate rewriting.
+        hold(inlineCodeRegex) { m, ns in ns.substring(with: m.range) }
+
+        // 1) "(36, 44)" → sentinel so the bare pass can't re-link it.
+        hold(parenCoordRegex) { m, ns in
+            let xs = ns.substring(with: m.range(at: 1))
+            let ys = ns.substring(with: m.range(at: 2))
+            guard let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 else { return nil }
+            return "[\(xs), \(ys)](chromie-way:\(xs),\(ys))"
+        }
+
         // 2) Bare "36, 44" → link.
         let ns2 = text as NSString
         var out2 = ""
         var last2 = 0
-        for m in parenRegex.matches(in: text, range: NSRange(location: 0, length: ns2.length)) {
+        for m in bareRegex.matches(in: text, range: NSRange(location: 0, length: ns2.length)) {
             let xs = ns2.substring(with: m.range(at: 1))
             let ys = ns2.substring(with: m.range(at: 2))
             guard let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 else { continue }
@@ -165,11 +178,9 @@ struct MarkdownBlocksView: View {
         out2 += ns2.substring(from: last2)
         text = out2
 
-        // 3) Sentinels → parenthesised links (no visible brackets).
-        for (i, pair) in held.enumerated() {
-            let token = "\u{F8FF}\(i)\u{F8FF}"
-            let link = "[\(pair.0), \(pair.1)](chromie-way:\(pair.0),\(pair.1))"
-            text = text.replacingOccurrences(of: token, with: link)
+        // 3) Restore protected/linkified sentinels.
+        for (i, replacement) in held.enumerated() {
+            text = text.replacingOccurrences(of: "\u{F8FF}\(i)\u{F8FF}", with: replacement)
         }
         return text
     }

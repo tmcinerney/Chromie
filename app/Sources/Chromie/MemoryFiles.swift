@@ -1,24 +1,18 @@
 import Foundation
 
-/// Markdown-first memory: curated USER/MEMORY files, daily notes, per-session
-/// transcripts, all searchable on disk. The JSON store remains the runtime
-/// source for live sessions, but is no longer the only copy.
+/// Curated USER/MEMORY Markdown files and optional notes on disk.
 enum MemoryFiles {
-    static var root: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return base.appendingPathComponent("Chromie/memory", isDirectory: true)
-    }
+    static var root: URL { AppPaths.memoryDirectory }
     static var userURL: URL { root.appendingPathComponent("USER.md") }
     static var memoryURL: URL { root.appendingPathComponent("MEMORY.md") }
     static var notesDir: URL { root.appendingPathComponent("notes", isDirectory: true) }
-    static var sessionsDir: URL { root.appendingPathComponent("sessions", isDirectory: true) }
 
     static let userLimit = 1_375
     static let memoryLimit = 2_200
 
     static func ensure() {
         let fm = FileManager.default
-        for dir in [root, notesDir, sessionsDir] {
+        for dir in [root, notesDir] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         if !fm.fileExists(atPath: userURL.path) {
@@ -50,24 +44,10 @@ enum MemoryFiles {
         <memory>
         \(String(m.prefix(memoryLimit)))
         </memory>
-        Use memory_search to look up older notes or past sessions when the answer isn't in this block.
+        Use memory_search to look up curated memory and notes when the answer isn't in this block.
         """
     }
 
-    static func appendNote(_ text: String) {
-        ensure()
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let file = notesDir.appendingPathComponent("\(formatter.string(from: Date())).md")
-        let line = "- \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n"
-        if let handle = try? FileHandle(forWritingTo: file) {
-            defer { try? handle.close() }
-            try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(line.utf8))
-        } else {
-            try? ("# \(formatter.string(from: Date()))\n" + line).write(to: file, atomically: true, encoding: .utf8)
-        }
-    }
 
     @discardableResult
     static func update(target: String, action: String, content: String?, oldText: String?) throws -> String {
@@ -75,29 +55,47 @@ enum MemoryFiles {
         let isUser = target.lowercased() == "user"
         let url = isUser ? userURL : memoryURL
         let limit = isUser ? userLimit : memoryLimit
-        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let fm = FileManager.default
+        var text: String
+        if fm.fileExists(atPath: url.path) {
+            text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
+        } else {
+            text = ""
+        }
 
         switch action.lowercased() {
         case "add":
             guard let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw MemoryError.invalid("add needs content")
             }
-            if text.contains(content.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            let bullet = "- \(content.trimmingCharacters(in: .whitespacesAndNewlines))"
+            if text.components(separatedBy: "\n").contains(bullet) {
                 return "Already remembered."
             }
-            if !text.hasSuffix("\n") { text += "\n" }
-            text += "- \(content.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
+            text += "\(bullet)\n"
         case "patch":
-            guard let content, let oldText, text.contains(oldText) else {
+            guard let content, let oldText, !oldText.isEmpty else {
                 throw MemoryError.invalid("patch needs old_text that exists")
             }
-            text = text.replacingOccurrences(of: oldText, with: content)
+            var lines = text.components(separatedBy: "\n")
+            if let first = lines.firstIndex(of: oldText), first == lines.lastIndex(of: oldText) {
+                lines[first] = content.trimmingCharacters(in: .newlines)
+                text = lines.joined(separator: "\n")
+            } else {
+                throw MemoryError.invalid("patch needs old_text matching a single unique line")
+            }
         case "remove":
-            guard let oldText, text.contains(oldText) else {
+            guard let oldText, !oldText.isEmpty else {
                 throw MemoryError.invalid("remove needs old_text that exists")
             }
-            text = text.replacingOccurrences(of: oldText, with: "")
-            text = text.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+            var lines = text.components(separatedBy: "\n")
+            if let first = lines.firstIndex(of: oldText), first == lines.lastIndex(of: oldText) {
+                lines.remove(at: first)
+                text = lines.joined(separator: "\n")
+            } else {
+                throw MemoryError.invalid("remove needs old_text matching a single unique line")
+            }
         default:
             throw MemoryError.invalid("unknown action \(action)")
         }
@@ -112,14 +110,17 @@ enum MemoryFiles {
     static func search(_ query: String, limit: Int = 8) -> String {
         ensure()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return "Empty query." }
+        let tokens = q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !tokens.isEmpty else { return "Empty query." }
         let fm = FileManager.default
         var results: [String] = []
-        let files = [userURL, memoryURL] + ((try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil)) ?? []) + ((try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil)) ?? [])
+        let files = [userURL, memoryURL] + ((try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil)) ?? [])
         for file in files where file.pathExtension == "md" {
             guard let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
             let lines = content.components(separatedBy: .newlines)
-            for (idx, line) in lines.enumerated() where line.lowercased().contains(q) {
+            for (idx, line) in lines.enumerated() {
+                let lower = line.lowercased()
+                guard tokens.allSatisfy({ lower.contains($0) }) else { continue }
                 results.append("\(file.lastPathComponent):\(idx + 1): \(line.trimmingCharacters(in: .whitespaces))")
                 if results.count >= limit { break }
             }
@@ -128,28 +129,22 @@ enum MemoryFiles {
         return results.isEmpty ? "No matches for \(query)." : results.joined(separator: "\n")
     }
 
-    static func syncSessions(_ sessions: [ChatSession]) {
-        ensure()
+    /// Retire generated mirrors; the JSON store already holds the authoritative sessions.
+    static func retireTranscriptMirrors(in directory: URL = AppPaths.memoryDirectory.appendingPathComponent("sessions", isDirectory: true)) {
         let fm = FileManager.default
-        for session in sessions where !session.entries.isEmpty {
-            let slug = session.title
-                .lowercased()
-                .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-            let name = "\(slug.isEmpty ? "session" : slug)-\(session.id.uuidString.prefix(8)).md"
-            var text = """
-            ---
-            title: \(session.title)
-            id: \(session.id.uuidString)
-            updated: \(ISO8601DateFormatter().string(from: session.updatedAt))
-            ---
-
-            """
-            for entry in session.entries {
-                text += "## Q: \(entry.question)\n\n\(entry.answer)\n\n"
-            }
-            try? text.write(to: sessionsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
-            _ = fm
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey]) else { return }
+        for file in files where file.pathExtension == "md" {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let handle = try? FileHandle(forReadingFrom: file) else { continue }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: 4096) else { continue }
+            let header = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+            guard header.count > 4, header[0] == "---", header[1].hasPrefix("title: "),
+                  header[2].hasPrefix("id: "), header[3].hasPrefix("updated: "), header[4] == "---",
+                  let id = UUID(uuidString: String(header[2].dropFirst(4))),
+                  file.deletingPathExtension().lastPathComponent.hasSuffix("-" + id.uuidString.prefix(8))
+            else { continue }
+            try? fm.removeItem(at: file)
         }
     }
 }

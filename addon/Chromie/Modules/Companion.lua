@@ -256,12 +256,14 @@ end
 -- Type plain text in the Chromie tab instead of /ask. Slash commands pass through.
 local chromieFocused = false
 
-local function ActiveEditFrame()
-    if ChatEdit_GetActiveWindow then
-        local ok, frame = pcall(ChatEdit_GetActiveWindow)
-        if ok and frame then return frame end
-    end
-    return _G.SELECTED_CHAT_FRAME
+local function IsChromieChatSelected(editBox)
+    local chromie = ns.GetChromieChatFrame(false)
+    if not chromie or chromie == DEFAULT_CHAT_FRAME then return false end
+    if FCF_GetCurrentChatFrame and FCF_GetCurrentChatFrame() == chromie then return true end
+    if GENERAL_CHAT_DOCK and GENERAL_CHAT_DOCK.selected == chromie then return true end
+    if _G.SELECTED_DOCK_FRAME == chromie or _G.SELECTED_CHAT_FRAME == chromie then return true end
+    if editBox and editBox.chatFrame == chromie and chromie:IsVisible() then return true end
+    return chromie:IsVisible() and chromieFocused
 end
 
 local function HookChromieTab(frame)
@@ -270,19 +272,26 @@ local function HookChromieTab(frame)
     if not tab then return end
     if tab.HookScript then
         tab:HookScript("OnMouseDown", function() chromieFocused = true end)
-    end
-    if tab.HookScript then
         tab:HookScript("OnClick", function() chromieFocused = true end)
     end
 end
 
 local function InstallFrameFocusHook()
-    if ns.chatFocusHooked or type(ChatFrame_OnMouseDown) ~= "function" then return end
+    if ns.chatFocusHooked then return end
     ns.chatFocusHooked = true
-    local origMouseDown = ChatFrame_OnMouseDown
-    ChatFrame_OnMouseDown = function(frame, ...)
-        chromieFocused = frame ~= nil and frame == ns.GetChromieChatFrame(false)
-        return origMouseDown(frame, ...)
+    if type(ChatFrame_OnMouseDown) == "function" then
+        local origMouseDown = ChatFrame_OnMouseDown
+        ChatFrame_OnMouseDown = function(frame, ...)
+            chromieFocused = frame ~= nil and frame == ns.GetChromieChatFrame(false)
+            return origMouseDown(frame, ...)
+        end
+    end
+    if type(hooksecurefunc) == "function" and type(FCF_Tab_OnClick) == "function" then
+        hooksecurefunc("FCF_Tab_OnClick", function(tab)
+            local tabFrame = tab and tab.GetID and _G["ChatFrame" .. tab:GetID()]
+            local chromie = ns.GetChromieChatFrame(false)
+            chromieFocused = chromie ~= nil and tabFrame == chromie
+        end)
     end
 end
 
@@ -291,10 +300,10 @@ local function InstallChatInputHook()
     ns.chatInputHooked = true
     local origSendText = ChatEdit_SendText
     ChatEdit_SendText = function(editBox, ...)
-        local chromie = ns.GetChromieChatFrame(false)
         local text = editBox and editBox:GetText() or ""
-        if chromie and chromie ~= DEFAULT_CHAT_FRAME
-            and (chromieFocused or ActiveEditFrame() == chromie)
+        local chatType = editBox and editBox.GetAttribute and editBox:GetAttribute("chatType")
+        if IsChromieChatSelected(editBox)
+            and (not chatType or chatType == "SAY")
             and text ~= ""
             and not text:match("^%s*/") then
             editBox:SetText("")
@@ -315,9 +324,6 @@ function Companion.OnLogin()
     pcall(InstallChatInputHook)
     if ns.chatInputHooked then
         ns.Print("Chat input ready. Type here to ask, or /ask, /next, /dun.")
-    end
-    if ChromieDB and ChromieDB.chatLog and LoggingChat and not LoggingChat() then
-        LoggingChat(true)
     end
 end
 

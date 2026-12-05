@@ -1,0 +1,696 @@
+import AVFoundation
+import Foundation
+
+enum LiveCallState: Equatable {
+    case idle
+    case connecting
+    case listening
+    case speaking
+    case runningTool(String)
+    case error(String)
+
+    var isActive: Bool {
+        switch self {
+        case .connecting, .listening, .speaking, .runningTool:
+            return true
+        case .idle, .error:
+            return false
+        }
+    }
+
+    var statusLabel: String {
+        switch self {
+        case .idle: return ""
+        case .connecting: return "Connecting Live…"
+        case .listening: return "Live • Listening"
+        case .speaking: return "Live • Speaking"
+        case .runningTool(let name): return "Live • Running \(name)…"
+        case .error(let msg): return msg
+        }
+    }
+}
+
+/// Real-time bidirectional voice session supporting both:
+/// 1) Direct Google Gemini Live (`BidiGenerateContent`, 16 kHz in / 24 kHz out)
+/// 2) OpenAI / Bifrost Realtime gateways (`/realtime?model=...`, 24 kHz in / 24 kHz out)
+/// Uses one AVAudioEngine for mic + speaker so macOS Voice Processing AEC applies.
+@MainActor
+final class LiveVoiceSession: ObservableObject {
+    @Published private(set) var state: LiveCallState = .idle
+    @Published var isMuted: Bool = false
+
+    var onUserTranscript: ((String) -> Void)?
+    var onModelTranscript: ((String) -> Void)?
+    var onTurnComplete: (() -> Void)?
+    var onError: ((String) -> Void)?
+
+    private var ws: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var audioEngine: AVAudioEngine?
+    private var playerNode: AVAudioPlayerNode?
+    private var playFormat: AVAudioFormat?
+    private var sendQueue: [Data] = []
+    private var isSendingAudio = false
+    private var isBidiGemini = true
+    private var playbackGeneration = 0
+    private var pendingBuffers = 0
+    private var integrations: [any LocalIntegration] = []
+    private var activeConfig: CompanionConfig?
+
+    func start(
+        config: CompanionConfig,
+        character: CharacterProfile,
+        integrations: [any LocalIntegration]
+    ) async {
+        stop()
+        self.integrations = integrations
+        self.activeConfig = config
+        self.state = .connecting
+
+        let granted = await withCheckedContinuation { cont in
+            AVCaptureDevice.requestAccess(for: .audio) { cont.resume(returning: $0) }
+        }
+        guard granted else {
+            fail("Microphone access denied (System Settings → Privacy & Security → Microphone).")
+            return
+        }
+
+        let model = config.liveModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            fail("No Live model set. Open Settings → Voice → Live Conversation to pick or enter a model.")
+            return
+        }
+
+        let baseRaw = config.liveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !baseRaw.isEmpty else {
+            fail("No Live WebSocket URL set. Open Settings → Voice → Live Conversation.")
+            return
+        }
+
+        let apiKey = config.liveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bidi = baseRaw.contains("generativelanguage.googleapis.com") || baseRaw.contains("BidiGenerateContent")
+        self.isBidiGemini = bidi
+
+        if bidi && apiKey.isEmpty {
+            fail("No API key set in Settings → Voice → Live Conversation.")
+            return
+        }
+
+        let wsURL: URL
+        do {
+            if bidi {
+                let raw = baseRaw.hasPrefix("ws") ? baseRaw : TTSProvider.realtime.defaultBaseURL
+                guard let url = URL(string: raw) else {
+                    throw LLMError.invalidURL(raw)
+                }
+                wsURL = url
+            } else {
+                wsURL = try Self.buildRealtimeWebSocketURL(base: baseRaw, model: model)
+            }
+        } catch {
+            fail(error.localizedDescription)
+            return
+        }
+
+        var request = URLRequest(url: wsURL)
+        request.timeoutInterval = 30
+        if !apiKey.isEmpty {
+            if bidi {
+                request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            } else {
+                request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
+        }
+        if !bidi {
+            request.setValue("realtime=v1", forHTTPHeaderField: "OpenAI-Beta")
+        }
+
+        let socket = URLSession.shared.webSocketTask(with: request)
+        self.ws = socket
+        socket.resume()
+
+        do {
+            let instruction = Self.liveSystemInstruction(config: config, character: character)
+            let voice = config.liveVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+            if bidi {
+                try await sendGeminiSetup(
+                    socket: socket,
+                    model: model,
+                    voice: voice,
+                    localeCode: config.ttsAccent.localeCode,
+                    instruction: instruction,
+                    integrations: integrations
+                )
+            } else {
+                try await sendOpenAIRealtimeSetup(
+                    socket: socket,
+                    voice: voice,
+                    localeCode: config.ttsAccent.localeCode,
+                    instruction: instruction,
+                    integrations: integrations
+                )
+                // OpenAI Realtime doesn't guarantee setupComplete before audio; start mic after session.update
+                try startAudioEngine(socket: socket, inputSampleRate: 24000)
+                state = .listening
+            }
+            startReceiveLoop(socket: socket)
+        } catch {
+            fail("Live connection failed: \(error.localizedDescription)")
+        }
+    }
+
+    func stop() {
+        receiveTask?.cancel()
+        receiveTask = nil
+        ws?.cancel(with: .normalClosure, reason: nil)
+        ws = nil
+        sendQueue.removeAll()
+        isSendingAudio = false
+        stopAudioEngine()
+        state = .idle
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+    }
+
+    func sendText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let ws else { return }
+        if isBidiGemini {
+            let payload: [String: Any] = [
+                "clientContent": [
+                    "turns": [["role": "user", "parts": [["text": trimmed]]]],
+                    "turnComplete": true,
+                ]
+            ]
+            Task { try? await sendJSON(ws, payload) }
+        } else {
+            Task {
+                try? await sendJSON(ws, [
+                    "type": "conversation.item.create",
+                    "item": [
+                        "type": "message",
+                        "role": "user",
+                        "content": [["type": "input_text", "text": trimmed]],
+                    ],
+                ])
+                try? await sendJSON(ws, [
+                    "type": "response.create",
+                    "response": ["modalities": ["audio", "text"]],
+                ])
+            }
+        }
+    }
+
+    func sendImage(base64JPEG: String) {
+        guard !base64JPEG.isEmpty, let ws else { return }
+        if isBidiGemini {
+            let payload: [String: Any] = [
+                "realtimeInput": [
+                    "video": [
+                        "data": base64JPEG,
+                        "mimeType": "image/jpeg",
+                    ]
+                ]
+            ]
+            Task { try? await sendJSON(ws, payload) }
+        } else {
+            Task {
+                try? await sendJSON(ws, [
+                    "type": "conversation.item.create",
+                    "item": [
+                        "type": "message",
+                        "role": "user",
+                        "content": [[
+                            "type": "input_image",
+                            "image_url": "data:image/jpeg;base64,\(base64JPEG)",
+                        ]],
+                    ],
+                ])
+            }
+        }
+    }
+
+    // MARK: - Setup & Wire Protocols
+
+    private static func buildRealtimeWebSocketURL(base: String, model: String) throws -> URL {
+        var s = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.hasPrefix("https://") {
+            s = "wss://" + s.dropFirst("https://".count)
+        } else if s.hasPrefix("http://") {
+            s = "ws://" + s.dropFirst("http://".count)
+        } else if !s.hasPrefix("wss://") && !s.hasPrefix("ws://") {
+            s = "wss://" + s
+        }
+        if !s.contains("/realtime") {
+            let encoded = model.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? model
+            s += "/realtime?model=\(encoded)"
+        } else if !s.contains("model=") {
+            let sep = s.contains("?") ? "&" : "?"
+            let encoded = model.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? model
+            s += "\(sep)model=\(encoded)"
+        }
+        guard let url = URL(string: s), url.host != nil else {
+            throw LLMError.invalidURL(s)
+        }
+        return url
+    }
+
+    private static func liveSystemInstruction(config: CompanionConfig, character: CharacterProfile) -> String {
+        let style = config.ttsStyle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let styleLine = style.isEmpty ? "" : "\nVocal delivery: \(style)."
+        let accentLine = config.ttsAccent.localeCode.isEmpty
+            ? ""
+            : "\nAccent & phrasing: Speak strictly with an authentic \(config.ttsAccent.label) (\(config.ttsAccent.localeCode)) accent and natural local phrasing; never slip into an American accent."
+        return """
+        \(LLMClient.systemPrompt(for: config, character: character))
+
+        Live Voice Mode:\(styleLine)\(accentLine)
+        - You are in a real-time, two-way spoken conversation with the player.
+        - Keep replies natural, direct, and concise (2–4 spoken sentences) so they sound good aloud; avoid raw Markdown, tables, or unpronounceable symbols.
+        - When asked about WoW Forever quests, NPCs, items, or memory, call your function tools first instead of guessing.
+        """
+    }
+
+    private func sendGeminiSetup(
+        socket: URLSessionWebSocketTask,
+        model: String,
+        voice: String,
+        localeCode: String,
+        instruction: String,
+        integrations: [any LocalIntegration]
+    ) async throws {
+        var speechConfig: [String: Any] = [:]
+        if !voice.isEmpty {
+            speechConfig["voiceConfig"] = ["prebuiltVoiceConfig": ["voiceName": voice]]
+        }
+        if !localeCode.isEmpty {
+            speechConfig["languageCode"] = localeCode
+        }
+        var generationConfig: [String: Any] = ["responseModalities": ["AUDIO"]]
+        if !speechConfig.isEmpty {
+            generationConfig["speechConfig"] = speechConfig
+        }
+        var setup: [String: Any] = [
+            "model": model.hasPrefix("models/") ? model : "models/\(model)",
+            "generationConfig": generationConfig,
+            "systemInstruction": ["parts": [["text": instruction]]],
+            "inputAudioTranscription": [:],
+            "outputAudioTranscription": [:],
+        ]
+        let declarations = Self.geminiFunctionDeclarations(from: integrations)
+        if !declarations.isEmpty {
+            setup["tools"] = [["functionDeclarations": declarations]]
+        }
+        try await sendJSON(socket, ["setup": setup])
+    }
+
+    private func sendOpenAIRealtimeSetup(
+        socket: URLSessionWebSocketTask,
+        voice: String,
+        localeCode: String,
+        instruction: String,
+        integrations: [any LocalIntegration]
+    ) async throws {
+        var session: [String: Any] = [
+            "modalities": ["audio", "text"],
+            "input_audio_format": "pcm16",
+            "output_audio_format": "pcm16",
+            "instructions": instruction,
+            "turn_detection": ["type": "server_vad"],
+        ]
+        if !voice.isEmpty {
+            session["voice"] = voice
+        }
+        if !localeCode.isEmpty {
+            session["language_code"] = localeCode
+        }
+        let openAITools = Self.openAIFunctionTools(from: integrations)
+        if !openAITools.isEmpty {
+            session["tools"] = openAITools
+        }
+        try await sendJSON(socket, [
+            "type": "session.update",
+            "session": session,
+        ])
+    }
+
+    private static func geminiFunctionDeclarations(from integrations: [any LocalIntegration]) -> [[String: Any]] {
+        integrations
+            .filter { $0.isEnabled }
+            .flatMap { $0.toolSchemas() }
+            .compactMap { schema -> [String: Any]? in
+                guard let fn = schema["function"] as? [String: Any],
+                      let name = fn["name"] as? String else { return nil }
+                var out: [String: Any] = ["name": name]
+                if let desc = fn["description"] as? String { out["description"] = desc }
+                if let params = fn["parameters"] as? [String: Any] { out["parameters"] = params }
+                return out
+            }
+    }
+
+    private static func openAIFunctionTools(from integrations: [any LocalIntegration]) -> [[String: Any]] {
+        integrations
+            .filter { $0.isEnabled }
+            .flatMap { $0.toolSchemas() }
+            .compactMap { schema -> [String: Any]? in
+                guard let fn = schema["function"] as? [String: Any],
+                      let name = fn["name"] as? String else { return nil }
+                var out: [String: Any] = ["type": "function", "name": name]
+                if let desc = fn["description"] as? String { out["description"] = desc }
+                if let params = fn["parameters"] as? [String: Any] { out["parameters"] = params }
+                return out
+            }
+    }
+
+    private func startReceiveLoop(socket: URLSessionWebSocketTask) {
+        receiveTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                while !Task.isCancelled && self.ws === socket {
+                    let message = try await socket.receive()
+                    let rawData: Data
+                    switch message {
+                    case .string(let s): rawData = Data(s.utf8)
+                    case .data(let d): rawData = d
+                    @unknown default: continue
+                    }
+                    guard let json = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else { continue }
+                    if self.isBidiGemini {
+                        await self.handleGeminiEvent(json, socket: socket)
+                    } else {
+                        await self.handleOpenAIRealtimeEvent(json, socket: socket)
+                    }
+                }
+            } catch {
+                if self.ws === socket && self.state.isActive {
+                    self.fail("Live ended: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func handleGeminiEvent(_ event: [String: Any], socket: URLSessionWebSocketTask) async {
+        if event["setupComplete"] != nil {
+            do {
+                try startAudioEngine(socket: socket, inputSampleRate: 16000)
+                state = .listening
+            } catch {
+                fail("Audio setup failed: \(error.localizedDescription)")
+            }
+            return
+        }
+
+        if let err = event["error"] as? [String: Any],
+           let msg = err["message"] as? String {
+            fail(msg)
+            return
+        }
+
+        if let toolCall = event["toolCall"] as? [String: Any],
+           let calls = toolCall["functionCalls"] as? [[String: Any]] {
+            await handleGeminiToolCalls(calls, socket: socket)
+            return
+        }
+
+        guard let sc = event["serverContent"] as? [String: Any] else { return }
+
+        if (sc["interrupted"] as? Bool) == true {
+            flushPlayback()
+            state = .listening
+        }
+
+        if let inputTx = sc["inputTranscription"] as? [String: Any],
+           let text = inputTx["text"] as? String, !text.isEmpty {
+            onUserTranscript?(text)
+        }
+
+        if let outputTx = sc["outputTranscription"] as? [String: Any],
+           let text = outputTx["text"] as? String, !text.isEmpty {
+            onModelTranscript?(text)
+        }
+
+        if let mt = sc["modelTurn"] as? [String: Any],
+           let parts = mt["parts"] as? [[String: Any]] {
+            for part in parts {
+                if let inline = part["inlineData"] as? [String: Any],
+                   let b64 = inline["data"] as? String,
+                   let pcm = Data(base64Encoded: b64), !pcm.isEmpty {
+                    enqueuePCM16(pcm)
+                }
+            }
+        }
+
+        if (sc["turnComplete"] as? Bool) == true {
+            onTurnComplete?()
+        }
+    }
+
+    private func handleOpenAIRealtimeEvent(_ event: [String: Any], socket: URLSessionWebSocketTask) async {
+        let type = event["type"] as? String ?? ""
+        switch type {
+        case "error":
+            let msg = ((event["error"] as? [String: Any])?["message"] as? String) ?? "Realtime gateway error"
+            fail(msg)
+        case "input_audio_buffer.speech_started":
+            flushPlayback()
+            state = .listening
+        case "conversation.item.input_audio_transcription.completed":
+            if let transcript = event["transcript"] as? String, !transcript.isEmpty {
+                onUserTranscript?(transcript)
+            }
+        case "conversation.item.input_audio_transcription.delta":
+            if let delta = event["delta"] as? String, !delta.isEmpty {
+                onUserTranscript?(delta)
+            }
+        case "response.audio.delta", "response.output_audio.delta":
+            if let delta = event["delta"] as? String,
+               let pcm = Data(base64Encoded: delta), !pcm.isEmpty {
+                enqueuePCM16(pcm)
+            }
+        case "response.audio_transcript.delta", "response.output_audio_transcript.delta", "response.text.delta":
+            if let delta = event["delta"] as? String, !delta.isEmpty {
+                onModelTranscript?(delta)
+            }
+        case "response.function_call_arguments.done":
+            let name = (event["name"] as? String) ?? ""
+            let callID = (event["call_id"] as? String) ?? UUID().uuidString
+            let argsJSON = (event["arguments"] as? String) ?? "{}"
+            await handleOpenAIToolCall(name: name, callID: callID, argsJSON: argsJSON, socket: socket)
+        case "response.done":
+            onTurnComplete?()
+        default:
+            break
+        }
+    }
+
+    private func handleGeminiToolCalls(_ calls: [[String: Any]], socket: URLSessionWebSocketTask) async {
+        guard let config = activeConfig else { return }
+        var responses: [[String: Any]] = []
+        for call in calls {
+            let name = (call["name"] as? String) ?? ""
+            let id = (call["id"] as? String) ?? UUID().uuidString
+            state = .runningTool(name)
+            let argsObj = call["args"] ?? [:]
+            let argsData = (try? JSONSerialization.data(withJSONObject: argsObj)) ?? Data("{}".utf8)
+            let argsJSON = String(data: argsData, encoding: .utf8) ?? "{}"
+            let output = await executeLocalTool(name: name, argsJSON: argsJSON, config: config)
+            responses.append([
+                "name": name,
+                "id": id,
+                "response": ["result": output],
+            ])
+        }
+        state = pendingBuffers > 0 ? .speaking : .listening
+        try? await sendJSON(socket, ["toolResponse": ["functionResponses": responses]])
+    }
+
+    private func handleOpenAIToolCall(name: String, callID: String, argsJSON: String, socket: URLSessionWebSocketTask) async {
+        guard let config = activeConfig, !name.isEmpty else { return }
+        state = .runningTool(name)
+        let output = await executeLocalTool(name: name, argsJSON: argsJSON, config: config)
+        state = pendingBuffers > 0 ? .speaking : .listening
+        try? await sendJSON(socket, [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "function_call_output",
+                "call_id": callID,
+                "output": output,
+            ],
+        ])
+        try? await sendJSON(socket, [
+            "type": "response.create",
+            "response": ["modalities": ["audio", "text"]],
+        ])
+    }
+
+    private func executeLocalTool(name: String, argsJSON: String, config: CompanionConfig) async -> String {
+        if let handler = integrations.first(where: { $0.canHandle(toolName: name) }) {
+            return await handler.execute(toolName: name, argumentsJSON: argsJSON, config: config)
+        }
+        return "Tool \(name) is not available locally."
+    }
+
+    // MARK: - Bidirectional Audio Engine (16/24 kHz in + 24 kHz out with AEC)
+
+    private func startAudioEngine(socket: URLSessionWebSocketTask, inputSampleRate: Double) throws {
+        stopAudioEngine()
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false),
+              let micTargetFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: inputSampleRate, channels: 1, interleaved: true) else {
+            throw LLMError.invalidResponse("Could not initialize audio formats")
+        }
+
+        let input = engine.inputNode
+        try? input.setVoiceProcessingEnabled(true)
+
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: outFmt)
+
+        var inFmt = input.outputFormat(forBus: 0)
+        if inFmt.sampleRate <= 0 || inFmt.channelCount == 0 {
+            inFmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1) ?? inFmt
+        }
+        let converter = AVAudioConverter(from: inFmt, to: micTargetFmt)
+        let bidiMode = self.isBidiGemini
+
+        input.installTap(onBus: 0, bufferSize: 2048, format: inFmt) { [weak self] buffer, _ in
+            guard let converter,
+                  let pcm = Self.convertToPCM16(buffer, using: converter, targetFormat: micTargetFmt) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.ws === socket, !self.isMuted else { return }
+                self.enqueueOutboundAudio(pcm, socket: socket, bidiGemini: bidiMode, sampleRate: Int(inputSampleRate))
+            }
+        }
+
+        engine.prepare()
+        try engine.start()
+        player.play()
+
+        self.audioEngine = engine
+        self.playerNode = player
+        self.playFormat = outFmt
+    }
+
+    private func stopAudioEngine() {
+        playbackGeneration += 1
+        pendingBuffers = 0
+        playerNode?.stop()
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        audioEngine?.stop()
+        playerNode = nil
+        audioEngine = nil
+        playFormat = nil
+    }
+
+    private func flushPlayback() {
+        playbackGeneration += 1
+        pendingBuffers = 0
+        playerNode?.stop()
+        playerNode?.play()
+    }
+
+    private func enqueuePCM16(_ pcmData: Data) {
+        guard let player = playerNode, let fmt = playFormat else { return }
+        let frameCount = pcmData.count / 2
+        guard frameCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frameCount)),
+              let ch = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        pcmData.withUnsafeBytes { raw in
+            for i in 0..<frameCount {
+                let sample = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))
+                ch[i] = Float(sample) / 32768.0
+            }
+        }
+        let gen = playbackGeneration
+        pendingBuffers += 1
+        state = .speaking
+        player.scheduleBuffer(buffer) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.playbackGeneration == gen else { return }
+                self.pendingBuffers = max(0, self.pendingBuffers - 1)
+                if self.pendingBuffers == 0, case .speaking = self.state {
+                    self.state = .listening
+                }
+            }
+        }
+    }
+
+    private nonisolated static func convertToPCM16(
+        _ buffer: AVAudioPCMBuffer,
+        using converter: AVAudioConverter,
+        targetFormat: AVAudioFormat
+    ) -> Data? {
+        let ratio = targetFormat.sampleRate / max(1, buffer.format.sampleRate)
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return nil }
+        var consumed = false
+        var err: NSError?
+        converter.convert(to: out, error: &err) { _, status in
+            if consumed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard err == nil, out.frameLength > 0,
+              let ptr = out.int16ChannelData?[0] else { return nil }
+        return Data(bytes: ptr, count: Int(out.frameLength) * 2)
+    }
+
+    private func enqueueOutboundAudio(_ data: Data, socket: URLSessionWebSocketTask, bidiGemini: Bool, sampleRate: Int) {
+        sendQueue.append(data)
+        if sendQueue.count > 24 {
+            sendQueue.removeFirst(sendQueue.count - 24)
+        }
+        guard !isSendingAudio else { return }
+        isSendingAudio = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSendingAudio = false }
+            while !self.sendQueue.isEmpty, self.ws === socket {
+                let chunk = self.sendQueue.removeFirst()
+                let b64 = chunk.base64EncodedString()
+                let payload: [String: Any]
+                if bidiGemini {
+                    payload = [
+                        "realtimeInput": [
+                            "audio": [
+                                "data": b64,
+                                "mimeType": "audio/pcm;rate=\(sampleRate)",
+                            ]
+                        ]
+                    ]
+                } else {
+                    payload = [
+                        "type": "input_audio_buffer.append",
+                        "audio": b64,
+                    ]
+                }
+                try? await self.sendJSON(socket, payload)
+            }
+        }
+    }
+
+    private func sendJSON(_ socket: URLSessionWebSocketTask, _ dict: [String: Any]) async throws {
+        let data = try JSONSerialization.data(withJSONObject: dict)
+        let text = String(data: data, encoding: .utf8) ?? "{}"
+        try await socket.send(.string(text))
+    }
+
+    private func fail(_ message: String) {
+        ws?.cancel(with: .normalClosure, reason: nil)
+        ws = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        stopAudioEngine()
+        state = .error(message)
+        onError?(message)
+    }
+}

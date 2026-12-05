@@ -1,8 +1,6 @@
 import Foundation
 
-/// Recursive filesystem watcher built on FSEvents. Replaces polling timers:
-/// the app reacts to SavedVariables and chat-log writes within ~0.2s and does
-/// no work at all while the files sit idle.
+/// Recursive FSEvents watcher. Refreshes character data when WoW writes SavedVariables.
 final class PathWatcher {
     private var stream: FSEventStreamRef?
     private let paths: [String]
@@ -17,21 +15,33 @@ final class PathWatcher {
         self.onChange = onChange
     }
 
+    private final class CallbackBox {
+        let onChange: () -> Void
+        init(_ onChange: @escaping () -> Void) { self.onChange = onChange }
+    }
+
     func start() {
         guard stream == nil, !paths.isEmpty else { return }
 
+        let box = CallbackBox(onChange)
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
+            info: Unmanaged.passRetained(box).toOpaque(),
+            retain: { ptr in
+                guard let ptr else { return nil }
+                _ = Unmanaged<CallbackBox>.fromOpaque(ptr).retain()
+                return UnsafeRawPointer(ptr)
+            },
+            release: { ptr in
+                guard let ptr else { return }
+                Unmanaged<CallbackBox>.fromOpaque(ptr).release()
+            },
             copyDescription: nil
         )
 
         let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
             guard let info else { return }
-            let watcher = Unmanaged<PathWatcher>.fromOpaque(info).takeUnretainedValue()
-            watcher.onChange()
+            Unmanaged<CallbackBox>.fromOpaque(info).takeUnretainedValue().onChange()
         }
 
         let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
@@ -43,10 +53,18 @@ final class PathWatcher {
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             latency,
             flags
-        ) else { return }
+        ) else {
+            Unmanaged.passUnretained(box).release()
+            return
+        }
+        Unmanaged.passUnretained(box).release()
 
         FSEventStreamSetDispatchQueue(newStream, queue)
-        FSEventStreamStart(newStream)
+        guard FSEventStreamStart(newStream) else {
+            FSEventStreamInvalidate(newStream)
+            FSEventStreamRelease(newStream)
+            return
+        }
         stream = newStream
     }
 

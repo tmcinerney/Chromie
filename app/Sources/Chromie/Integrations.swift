@@ -63,25 +63,14 @@ final class IntegrationManager: ObservableObject {
         }
     }
 
-    func wowRoot(from logPath: String) -> URL? {
-        let url = URL(fileURLWithPath: logPath)
-        let dir = url.deletingLastPathComponent()
-        // Typical: .../World of Warcraft/_forever_/Logs/WoWChatLog.txt
-        if dir.lastPathComponent.caseInsensitiveCompare("Logs") == .orderedSame {
-            return dir.deletingLastPathComponent()
-        }
-        return nil
-    }
-
-    func setEnabled(_ id: String, enabled: Bool, logPath: String) {
+    func setEnabled(_ id: String, enabled: Bool, wowRoot: URL) {
         guard let item = integrations.first(where: { $0.id == id }) else { return }
         item.isEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "integrationEnabled_\(id)")
-        refresh(logPath: logPath, force: false)
+        refresh(wowRoot: wowRoot)
     }
 
-    func refresh(logPath: String, force: Bool = false) {
-        let root = wowRoot(from: logPath)
+    func refresh(wowRoot root: URL, force: Bool = false) {
         for item in integrations {
             statuses[item.id] = item.detectStatus(wowRoot: root)
             item.refreshIfNeeded(wowRoot: root, force: force) { [weak self] newStatus in
@@ -90,12 +79,10 @@ final class IntegrationManager: ObservableObject {
         }
     }
 
-    nonisolated func activeToolSchemas() -> [[String: Any]] {
+    func activeToolSchemas() -> [[String: Any]] {
         var schemas: [[String: Any]] = []
         for item in integrations where item.isEnabled {
             if case .ready = item.detectStatus(wowRoot: nil) {
-                schemas.append(contentsOf: item.toolSchemas())
-            } else if item is SavedVariablesIntegration {
                 schemas.append(contentsOf: item.toolSchemas())
             }
         }
@@ -108,7 +95,7 @@ final class IntegrationManager: ObservableObject {
 final class MemoryIntegration: LocalIntegration {
     let id = "memory_markdown"
     let displayName = "Markdown memory"
-    let summary = "USER.md, MEMORY.md, daily notes and session transcripts on disk. Searchable with memory_search."
+    let summary = "Searches curated memory and notes, not private chat history."
     var isEnabled = true
 
     func detectStatus(wowRoot: URL?) -> IntegrationStatus {
@@ -127,28 +114,11 @@ final class MemoryIntegration: LocalIntegration {
                 "type": "function",
                 "function": [
                     "name": "memory_search",
-                    "description": "Search Chromie's markdown memory and past session transcripts.",
+                    "description": "Search Chromie's curated Markdown memory and notes.",
                     "parameters": [
                         "type": "object",
                         "properties": ["query": ["type": "string"], "limit": ["type": "integer"]],
                         "required": ["query"]
-                    ]
-                ]
-            ],
-            [
-                "type": "function",
-                "function": [
-                    "name": "memory_write",
-                    "description": "Add, patch or remove a durable memory entry. target=memory for facts, target=user for preferences.",
-                    "parameters": [
-                        "type": "object",
-                        "properties": [
-                            "target": ["type": "string", "enum": ["memory", "user"]],
-                            "action": ["type": "string", "enum": ["add", "patch", "remove"]],
-                            "content": ["type": "string"],
-                            "old_text": ["type": "string"]
-                        ],
-                        "required": ["target", "action"]
                     ]
                 ]
             ]
@@ -156,7 +126,7 @@ final class MemoryIntegration: LocalIntegration {
     }
 
     func canHandle(toolName: String) -> Bool {
-        isEnabled && (toolName == "memory_search" || toolName == "memory_write")
+        isEnabled && toolName == "memory_search"
     }
 
     func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
@@ -166,16 +136,6 @@ final class MemoryIntegration: LocalIntegration {
             let query = args["query"] as? String ?? ""
             let limit = args["limit"] as? Int ?? 8
             return MemoryFiles.search(query, limit: max(1, min(limit, 20)))
-        case "memory_write":
-            let target = args["target"] as? String ?? "memory"
-            let action = args["action"] as? String ?? "add"
-            do {
-                return try MemoryFiles.update(target: target, action: action,
-                                              content: args["content"] as? String,
-                                              oldText: args["old_text"] as? String)
-            } catch {
-                return "Memory write failed: \(error.localizedDescription)"
-            }
         default:
             return "Unsupported memory tool."
         }
@@ -229,8 +189,8 @@ final class SavedVariablesIntegration: LocalIntegration {
     }
 
     func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
-        let profile = MemoryStore.loadCharacterFromWTF(logPath: config.logPath)
-        let lastAsk = MemoryStore.loadLastAskFromWTF(logPath: config.logPath)
+        let profile = MemoryStore.loadCharacterFromWTF(wowRoot: config.wowRoot)
+        let lastAsk = MemoryStore.loadLastAskFromWTF(wowRoot: config.wowRoot)
         var lines: [String] = []
         if let p = profile {
             lines.append("Character: \(p.name) (L\(p.level) \(p.faction) \(p.race) \(p.className) in \(p.zone))")
@@ -257,12 +217,7 @@ final class QuestieDBIntegration: LocalIntegration {
     var isEnabled: Bool = true
     private var isIndexing = false
 
-    static var sqliteURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = base.appendingPathComponent("Chromie", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("questiedb_forever.sqlite")
-    }
+    static var sqliteURL: URL { AppPaths.questieSQLiteURL }
 
     private func tocURL(wowRoot: URL?) -> URL? {
         guard let root = wowRoot else { return nil }
@@ -288,7 +243,7 @@ final class QuestieDBIntegration: LocalIntegration {
         if wowRoot != nil {
             return .indexing("Pending index build...")
         }
-        return .notInstalled("Open WoW Logs path to detect")
+        return .notInstalled("Select a WoW install to detect")
     }
 
     func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
@@ -314,8 +269,8 @@ final class QuestieDBIntegration: LocalIntegration {
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = QuestieSQLiteStore.buildIndex(from: toc, destination: dbURL)
-            self?.isIndexing = false
             Task { @MainActor in
+                self?.isIndexing = false
                 switch result {
                 case .success(let counts):
                     onStatusChange(.ready("Ready (\(counts.quests) quests, \(counts.npcs) NPCs, \(counts.items) items)"))
@@ -471,8 +426,8 @@ enum MiniCBOR {
         }
     }
 
-    private static func parseItem(_ data: Data, _ idx: inout Int) -> Value? {
-        guard idx < data.count else { return nil }
+    private static func parseItem(_ data: Data, _ idx: inout Int, depth: Int = 0) -> Value? {
+        guard depth < 16, idx < data.count else { return nil }
         let initial = data[idx]
         idx += 1
         let major = initial >> 5
@@ -483,7 +438,7 @@ enum MiniCBOR {
             guard let n = readLength(data, &idx, addInfo: add) else { return nil }
             return .int(n)
         case 1: // negative int
-            guard let n = readLength(data, &idx, addInfo: add) else { return nil }
+            guard let n = readLength(data, &idx, addInfo: add), n >= 0, n < Int.max else { return nil }
             return .int(-1 - n)
         case 2, 3: // byte string or text string
             guard let len = readLength(data, &idx, addInfo: add), len >= 0, idx + len <= data.count else { return nil }
@@ -491,19 +446,20 @@ enum MiniCBOR {
             idx += len
             return .string(String(data: sub, encoding: .utf8) ?? "")
         case 4: // array
-            guard let count = readLength(data, &idx, addInfo: add), count >= 0 else { return nil }
+            guard let count = readLength(data, &idx, addInfo: add), count >= 0, count <= 500_000 else { return nil }
             var arr: [Value] = []
             arr.reserveCapacity(min(count, 256))
             for _ in 0..<count {
-                guard let v = parseItem(data, &idx) else { return nil }
+                guard let v = parseItem(data, &idx, depth: depth + 1) else { return nil }
                 arr.append(v)
             }
             return .array(arr)
         case 5: // map
-            guard let count = readLength(data, &idx, addInfo: add), count >= 0 else { return nil }
+            guard let count = readLength(data, &idx, addInfo: add), count >= 0, count <= 500_000 else { return nil }
             var dict: [Int: Value] = [:]
             for _ in 0..<count {
-                guard let k = parseItem(data, &idx), let v = parseItem(data, &idx) else { return nil }
+                guard let k = parseItem(data, &idx, depth: depth + 1),
+                      let v = parseItem(data, &idx, depth: depth + 1) else { return nil }
                 if let ki = k.intValue {
                     dict[ki] = v
                 }
@@ -511,7 +467,7 @@ enum MiniCBOR {
             return .map(dict)
         case 6: // tag
             _ = readLength(data, &idx, addInfo: add)
-            return parseItem(data, &idx)
+            return parseItem(data, &idx, depth: depth + 1)
         case 7: // simple / float
             switch add {
             case 20: return .bool(false)
@@ -675,10 +631,36 @@ enum QuestieSQLiteStore {
             try? FileManager.default.removeItem(at: tmpURL)
 
             var db: OpaquePointer?
-            guard sqlite3_open(tmpURL.path, &db) == SQLITE_OK, let db else {
+            guard sqlite3_open(tmpURL.path, &db) == SQLITE_OK, let dbHandle = db else {
+                if let db { sqlite3_close(db) }
                 throw LLMError.invalidResponse("Failed to open SQLite database")
             }
-            defer { sqlite3_close(db) }
+            var dbClosed = false
+            defer { if !dbClosed { sqlite3_close(dbHandle) } }
+
+            func exec(_ sql: String) throws {
+                guard sqlite3_exec(dbHandle, sql, nil, nil, nil) == SQLITE_OK else {
+                    let msg = sqlite3_errmsg(dbHandle).map { String(cString: $0) } ?? "SQLite error"
+                    throw LLMError.invalidResponse(msg)
+                }
+            }
+
+            func prepare(_ sql: String) throws -> OpaquePointer {
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(dbHandle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                    let msg = sqlite3_errmsg(dbHandle).map { String(cString: $0) } ?? "SQLite prepare error"
+                    throw LLMError.invalidResponse(msg)
+                }
+                return stmt
+            }
+
+            func stepAndReset(_ stmt: OpaquePointer) throws {
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    let msg = sqlite3_errmsg(dbHandle).map { String(cString: $0) } ?? "SQLite step error"
+                    throw LLMError.invalidResponse(msg)
+                }
+                sqlite3_reset(stmt)
+            }
 
             let ddl = """
             CREATE TABLE quests (id INTEGER PRIMARY KEY, name TEXT, req_level INTEGER, quest_level INTEGER, zone_id INTEGER, starter_npcs TEXT, finisher_npcs TEXT, objectives TEXT, pre_quests TEXT);
@@ -688,17 +670,17 @@ enum QuestieSQLiteStore {
             CREATE INDEX idx_npcs_name ON npcs(name);
             CREATE INDEX idx_items_name ON items(name);
             """
-            sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-            sqlite3_exec(db, ddl, nil, nil, nil)
+            try exec("BEGIN TRANSACTION;")
+            try exec(ddl)
 
-            var qStmt: OpaquePointer?
-            sqlite3_prepare_v2(db, "INSERT INTO quests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);", -1, &qStmt, nil)
+            let qStmt = try prepare("INSERT INTO quests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);")
+            defer { sqlite3_finalize(qStmt) }
             for (id, q) in quests where !q.name.isEmpty {
-                sqlite3_bind_int(qStmt, 1, Int32(id))
+                sqlite3_bind_int64(qStmt, 1, Int64(id))
                 sqlite3_bind_text(qStmt, 2, q.name, -1, transient)
-                sqlite3_bind_int(qStmt, 3, Int32(q.reqLevel))
-                sqlite3_bind_int(qStmt, 4, Int32(q.questLevel))
-                sqlite3_bind_int(qStmt, 5, Int32(q.zoneOrSort))
+                sqlite3_bind_int64(qStmt, 3, Int64(q.reqLevel))
+                sqlite3_bind_int64(qStmt, 4, Int64(q.questLevel))
+                sqlite3_bind_int64(qStmt, 5, Int64(q.zoneOrSort))
                 let sStr = q.starterNpcIDs.map { npcLabel($0, npcs: npcs) }.joined(separator: "; ")
                 let fStr = q.finisherNpcIDs.map { npcLabel($0, npcs: npcs) }.joined(separator: "; ")
                 sqlite3_bind_text(qStmt, 6, sStr, -1, transient)
@@ -706,40 +688,41 @@ enum QuestieSQLiteStore {
                 sqlite3_bind_text(qStmt, 8, q.objectivesText.joined(separator: " | "), -1, transient)
                 let preStr = q.preQuests.compactMap { quests[$0]?.name }.joined(separator: ", ")
                 sqlite3_bind_text(qStmt, 9, preStr, -1, transient)
-                sqlite3_step(qStmt)
-                sqlite3_reset(qStmt)
+                try stepAndReset(qStmt)
             }
-            sqlite3_finalize(qStmt)
 
-            var nStmt: OpaquePointer?
-            sqlite3_prepare_v2(db, "INSERT INTO npcs VALUES (?, ?, ?, ?, ?, ?, ?);", -1, &nStmt, nil)
+            let nStmt = try prepare("INSERT INTO npcs VALUES (?, ?, ?, ?, ?, ?, ?);")
+            defer { sqlite3_finalize(nStmt) }
             for (id, n) in npcs where !n.name.isEmpty {
-                sqlite3_bind_int(nStmt, 1, Int32(id))
+                sqlite3_bind_int64(nStmt, 1, Int64(id))
                 sqlite3_bind_text(nStmt, 2, n.name, -1, transient)
                 sqlite3_bind_text(nStmt, 3, n.subName, -1, transient)
-                sqlite3_bind_int(nStmt, 4, Int32(n.minLevel))
-                sqlite3_bind_int(nStmt, 5, Int32(n.maxLevel))
-                sqlite3_bind_int(nStmt, 6, Int32(n.zoneID))
+                sqlite3_bind_int64(nStmt, 4, Int64(n.minLevel))
+                sqlite3_bind_int64(nStmt, 5, Int64(n.maxLevel))
+                sqlite3_bind_int64(nStmt, 6, Int64(n.zoneID))
                 sqlite3_bind_text(nStmt, 7, n.spawnsText, -1, transient)
-                sqlite3_step(nStmt)
-                sqlite3_reset(nStmt)
+                try stepAndReset(nStmt)
             }
-            sqlite3_finalize(nStmt)
 
-            var iStmt: OpaquePointer?
-            sqlite3_prepare_v2(db, "INSERT INTO items VALUES (?, ?);", -1, &iStmt, nil)
+            let iStmt = try prepare("INSERT INTO items VALUES (?, ?);")
+            defer { sqlite3_finalize(iStmt) }
             for (id, it) in items where !it.name.isEmpty {
-                sqlite3_bind_int(iStmt, 1, Int32(id))
+                sqlite3_bind_int64(iStmt, 1, Int64(id))
                 sqlite3_bind_text(iStmt, 2, it.name, -1, transient)
-                sqlite3_step(iStmt)
-                sqlite3_reset(iStmt)
+                try stepAndReset(iStmt)
             }
-            sqlite3_finalize(iStmt)
 
-            sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+            try exec("COMMIT;")
+            sqlite3_close(dbHandle)
+            dbClosed = true
 
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: tmpURL, to: destination)
+            let fm = FileManager.default
+            AppPaths.ensure(destination.deletingLastPathComponent())
+            if fm.fileExists(atPath: destination.path) {
+                _ = try fm.replaceItemAt(destination, withItemAt: tmpURL)
+            } else {
+                try fm.moveItem(at: tmpURL, to: destination)
+            }
             return .success((quests.count, npcs.count, items.count))
         } catch {
             return .failure(error)
@@ -752,9 +735,28 @@ enum QuestieSQLiteStore {
         return "\(n.name) [\(n.spawnsText)]"
     }
 
-    static func readCounts(dbPath: String) -> (quests: Int, npcs: Int, items: Int)? {
+    private static func openReadOnly(dbPath: String) -> OpaquePointer? {
         var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return nil }
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle = db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        return handle
+    }
+
+    private static func colText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+        sqlite3_column_text(stmt, index).map { String(cString: $0) } ?? ""
+    }
+
+    private static func escapeLike(_ query: String) -> String {
+        query
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+    }
+
+    static func readCounts(dbPath: String) -> (quests: Int, npcs: Int, items: Int)? {
+        guard let db = openReadOnly(dbPath: dbPath) else { return nil }
         defer { sqlite3_close(db) }
         func count(_ table: String) -> Int {
             var stmt: OpaquePointer?
@@ -766,34 +768,30 @@ enum QuestieSQLiteStore {
     }
 
     static func searchQuests(dbPath: String, query: String) -> String {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return "DB open failed." }
+        guard let db = openReadOnly(dbPath: dbPath) else { return "DB open failed." }
         defer { sqlite3_close(db) }
-        let sql: String
-        let isId = Int(query) != nil
-        if isId {
-            sql = "SELECT id, name, req_level, quest_level, starter_npcs, finisher_npcs, objectives, pre_quests FROM quests WHERE id = ? LIMIT 8;"
-        } else {
-            sql = "SELECT id, name, req_level, quest_level, starter_npcs, finisher_npcs, objectives, pre_quests FROM quests WHERE name LIKE ? ORDER BY quest_level ASC LIMIT 8;"
-        }
+        let qId = Int64(query)
+        let sql = qId != nil
+            ? "SELECT id, name, req_level, quest_level, starter_npcs, finisher_npcs, objectives, pre_quests FROM quests WHERE id = ? LIMIT 8;"
+            : "SELECT id, name, req_level, quest_level, starter_npcs, finisher_npcs, objectives, pre_quests FROM quests WHERE name LIKE ? ESCAPE '\\' ORDER BY quest_level ASC LIMIT 8;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return "Query failed." }
         defer { sqlite3_finalize(stmt) }
-        if let qId = Int(query) {
-            sqlite3_bind_int(stmt, 1, Int32(qId))
+        if let qId {
+            sqlite3_bind_int64(stmt, 1, qId)
         } else {
-            sqlite3_bind_text(stmt, 1, "%\(query)%", -1, transient)
+            sqlite3_bind_text(stmt, 1, "%\(escapeLike(query))%", -1, transient)
         }
         var rows: [String] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let id = sqlite3_column_int(stmt, 0)
-            let name = String(cString: sqlite3_column_text(stmt, 1))
+            let id = sqlite3_column_int64(stmt, 0)
+            let name = colText(stmt, 1)
             let req = sqlite3_column_int(stmt, 2)
             let lvl = sqlite3_column_int(stmt, 3)
-            let starter = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
-            let finisher = sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? ""
-            let obj = sqlite3_column_text(stmt, 6).map { String(cString: $0) } ?? ""
-            let pre = sqlite3_column_text(stmt, 7).map { String(cString: $0) } ?? ""
+            let starter = colText(stmt, 4)
+            let finisher = colText(stmt, 5)
+            let obj = colText(stmt, 6)
+            let pre = colText(stmt, 7)
             var parts = ["[\(id)] \(name) (Lvl \(lvl), min \(req))"]
             if !starter.isEmpty { parts.append("Start: \(starter)") }
             if !finisher.isEmpty { parts.append("End: \(finisher)") }
@@ -805,29 +803,28 @@ enum QuestieSQLiteStore {
     }
 
     static func searchNPCs(dbPath: String, query: String) -> String {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return "DB open failed." }
+        guard let db = openReadOnly(dbPath: dbPath) else { return "DB open failed." }
         defer { sqlite3_close(db) }
-        let isId = Int(query) != nil
-        let sql = isId
+        let nId = Int64(query)
+        let sql = nId != nil
             ? "SELECT id, name, sub_name, min_level, max_level, spawns FROM npcs WHERE id = ? LIMIT 8;"
-            : "SELECT id, name, sub_name, min_level, max_level, spawns FROM npcs WHERE name LIKE ? LIMIT 8;"
+            : "SELECT id, name, sub_name, min_level, max_level, spawns FROM npcs WHERE name LIKE ? ESCAPE '\\' LIMIT 8;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return "Query failed." }
         defer { sqlite3_finalize(stmt) }
-        if let nId = Int(query) {
-            sqlite3_bind_int(stmt, 1, Int32(nId))
+        if let nId {
+            sqlite3_bind_int64(stmt, 1, nId)
         } else {
-            sqlite3_bind_text(stmt, 1, "%\(query)%", -1, transient)
+            sqlite3_bind_text(stmt, 1, "%\(escapeLike(query))%", -1, transient)
         }
         var rows: [String] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let id = sqlite3_column_int(stmt, 0)
-            let name = String(cString: sqlite3_column_text(stmt, 1))
-            let sub = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
+            let id = sqlite3_column_int64(stmt, 0)
+            let name = colText(stmt, 1)
+            let sub = colText(stmt, 2)
             let minL = sqlite3_column_int(stmt, 3)
             let maxL = sqlite3_column_int(stmt, 4)
-            let spawns = sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? ""
+            let spawns = colText(stmt, 5)
             let titleStr = sub.isEmpty ? "" : " <\(sub)>"
             let lvlStr = minL == maxL ? "L\(minL)" : "L\(minL)-\(maxL)"
             let locStr = spawns.isEmpty ? "" : " @ \(spawns)"
@@ -837,25 +834,24 @@ enum QuestieSQLiteStore {
     }
 
     static func searchItems(dbPath: String, query: String) -> String {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return "DB open failed." }
+        guard let db = openReadOnly(dbPath: dbPath) else { return "DB open failed." }
         defer { sqlite3_close(db) }
-        let isId = Int(query) != nil
-        let sql = isId
+        let iId = Int64(query)
+        let sql = iId != nil
             ? "SELECT id, name FROM items WHERE id = ? LIMIT 10;"
-            : "SELECT id, name FROM items WHERE name LIKE ? LIMIT 10;"
+            : "SELECT id, name FROM items WHERE name LIKE ? ESCAPE '\\' LIMIT 10;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return "Query failed." }
         defer { sqlite3_finalize(stmt) }
-        if let iId = Int(query) {
-            sqlite3_bind_int(stmt, 1, Int32(iId))
+        if let iId {
+            sqlite3_bind_int64(stmt, 1, iId)
         } else {
-            sqlite3_bind_text(stmt, 1, "%\(query)%", -1, transient)
+            sqlite3_bind_text(stmt, 1, "%\(escapeLike(query))%", -1, transient)
         }
         var rows: [String] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            let id = sqlite3_column_int(stmt, 0)
-            let name = String(cString: sqlite3_column_text(stmt, 1))
+            let id = sqlite3_column_int64(stmt, 0)
+            let name = colText(stmt, 1)
             rows.append("[\(id)] \(name)")
         }
         return rows.isEmpty ? "No matching items in QuestieDB for '\(query)'." : rows.joined(separator: "\n")

@@ -15,10 +15,10 @@ enum TTSAccent: String, CaseIterable, Identifiable, Codable {
     var label: String {
         switch self {
         case .auto: return "Auto (match voice)"
-        case .enGB: return "English (UK) · en-GB"
-        case .enUS: return "English (US) · en-US"
-        case .enAU: return "English (AU) · en-AU"
-        case .enIN: return "English (India) · en-IN"
+        case .enGB: return "English (UK)"
+        case .enUS: return "English (US)"
+        case .enAU: return "English (AU)"
+        case .enIN: return "English (India)"
         }
     }
 
@@ -35,48 +35,56 @@ enum TTSAccent: String, CaseIterable, Identifiable, Codable {
 
 enum TTSProvider: String, CaseIterable, Identifiable, Codable {
     case system = "macOS System"
-    case openai = "OpenAI"
+    case openaiCompatible = "OpenAI-Compatible"
     case gemini = "Gemini"
-    case geminiLive = "Gemini Live (direct)"
-    case realtime = "Realtime gateway (WebSocket)"
-    case custom = "Custom (OpenAI-compatible)"
+    case realtime = "Realtime WebSocket"
 
     var id: String { rawValue }
 
-    var label: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return "macOS"
+        case .openaiCompatible: return "OpenAI-Compatible"
+        case .gemini: return "Gemini Speech"
+        case .realtime: return "Realtime WebSocket"
+        }
+    }
+
+    var defaultBaseURL: String {
+        switch self {
+        case .system, .gemini: return ""
+        case .openaiCompatible: return "https://api.openai.com/v1"
+        case .realtime: return "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        }
+    }
+
+    var supportsDelivery: Bool { self == .gemini || self == .realtime }
 
     var help: String {
         switch self {
-        case .system:
-            return "Offline macOS voices (free). No API key."
-        case .openai:
-            return "OpenAI /audio/speech with a preset voice."
-        case .gemini:
-            return "Gemini text-to-speech over HTTP (generateContent). One request per reply; simpler, slightly more latency."
-        case .geminiLive:
-            return "Gemini Live over a direct WebSocket (BidiGenerateContent). Streams audio as it is generated; needs a Gemini API key, not a gateway."
-        case .realtime:
-            return "OpenAI-Realtime-shaped WebSocket through your gateway (Bifrost/Azure/Nova Sonic/Gemini via gateway). Model is provider/model, e.g. gemini/gemini-4-live. Gemini Live is conversational by design: it may answer instead of reading, and accent support depends on the gateway. Use Gemini (HTTP) when exact verbatim narration matters."
-        case .custom:
-            return "Any OpenAI-compatible /audio/speech endpoint (Bifrost, Kokoro, Piper, LM Studio bridges)."
+        case .system: return "Uses built-in voices without an internet connection."
+        case .openaiCompatible: return "Calls /audio/speech on OpenAI or any OpenAI-compatible gateway."
+        case .gemini: return "Reads replies using Google's expressive Gemini speech API."
+        case .realtime: return "Streams audio over WebSocket (Gemini Live or OpenAI-compatible Realtime)."
         }
     }
 
-    var defaultModel: String {
-        switch self {
-        case .system: return ""
-        case .openai, .custom: return "gpt-4o-mini-tts"
-        case .gemini: return "gemini-2.5-flash-preview-tts"
-        case .realtime: return "gemini/gemini-4-live"
-        case .geminiLive: return "gemini-2.0-flash-live-001"
-        }
-    }
-
-    var defaultVoice: String {
-        switch self {
-        case .system: return ""
-        case .openai, .custom: return "nova"
-        case .gemini, .realtime, .geminiLive: return "Kore"
+    static func fromPersisted(_ raw: String?) -> (provider: TTSProvider, migratedBaseURL: String?) {
+        switch raw {
+        case "macOS System":
+            return (.system, nil)
+        case "OpenAI":
+            return (.openaiCompatible, "https://api.openai.com/v1")
+        case "Custom (OpenAI-compatible)", "OpenAI-Compatible":
+            return (.openaiCompatible, nil)
+        case "Gemini":
+            return (.gemini, nil)
+        case "Gemini Live (direct)":
+            return (.realtime, "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+        case "Realtime gateway (WebSocket)", "Realtime WebSocket":
+            return (.realtime, nil)
+        default:
+            return (.system, nil)
         }
     }
 }
@@ -91,7 +99,7 @@ protocol TTSEngine: AnyObject {
 final class SystemTTSEngine: NSObject, TTSEngine, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var onFinish: (@MainActor () -> Void)?
-
+    private var activeUtterance: AVSpeechUtterance?
     override init() {
         super.init()
         synthesizer.delegate = self
@@ -128,17 +136,19 @@ final class SystemTTSEngine: NSObject, TTSEngine, AVSpeechSynthesizerDelegate {
 
     func speak(text: String, config: CompanionConfig, onFinish: @escaping @MainActor () -> Void) async throws {
         stop()
-        self.onFinish = onFinish
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.bestDefaultVoice(preferredIdentifier: config.ttsVoice, accent: config.ttsAccent)
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * Float(config.ttsSpeed)))
         let pitchMult = pow(2.0, config.ttsPitchCents / 1200.0)
         utterance.pitchMultiplier = Float(min(2.0, max(0.5, pitchMult)))
+        self.onFinish = onFinish
+        self.activeUtterance = utterance
         synthesizer.speak(utterance)
     }
 
     func stop() {
         onFinish = nil
+        activeUtterance = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -146,15 +156,19 @@ final class SystemTTSEngine: NSObject, TTSEngine, AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
+            guard self.activeUtterance === utterance else { return }
             let cb = self.onFinish
             self.onFinish = nil
+            self.activeUtterance = nil
             cb?()
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
+            guard self.activeUtterance === utterance else { return }
             self.onFinish = nil
+            self.activeUtterance = nil
         }
     }
 }
@@ -174,8 +188,12 @@ final class AudioPlayerTTSEngine: NSObject, AVAudioPlayerDelegate {
             p.rate = Float(min(2.0, max(0.5, speed)))
         }
         p.prepareToPlay()
-        p.play()
         self.player = p
+        guard p.play() else {
+            self.player = nil
+            self.onFinish = nil
+            throw LLMError.invalidResponse("Could not start audio playback.")
+        }
     }
 
     func stop() {
@@ -186,6 +204,7 @@ final class AudioPlayerTTSEngine: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
+            guard self.player === player else { return }
             let cb = self.onFinish
             self.onFinish = nil
             self.player = nil
@@ -195,6 +214,7 @@ final class AudioPlayerTTSEngine: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in
+            guard self.player === player else { return }
             let cb = self.onFinish
             self.onFinish = nil
             self.player = nil
@@ -206,29 +226,24 @@ final class AudioPlayerTTSEngine: NSObject, AVAudioPlayerDelegate {
 @MainActor
 final class OpenAICompatTTSEngine: TTSEngine {
     private let audio = AudioPlayerTTSEngine()
-    let isCustom: Bool
-
-    init(isCustom: Bool) {
-        self.isCustom = isCustom
-    }
 
     func speak(text: String, config: CompanionConfig, onFinish: @escaping @MainActor () -> Void) async throws {
-        let effectiveBase: String
-        if isCustom {
-            let baseRaw = config.ttsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            effectiveBase = !baseRaw.isEmpty ? baseRaw : config.customBaseURL
-        } else {
-            effectiveBase = "https://api.openai.com/v1"
+        let effectiveBase = config.ttsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !effectiveBase.isEmpty else {
+            throw LLMError.invalidURL("Enter a Base URL in Voice → Read Aloud.")
+        }
+        let effectiveKey = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if effectiveBase.contains("api.openai.com") && effectiveKey.isEmpty {
+            throw LLMError.missingAPIKey("Read Aloud")
         }
 
-        let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveKey: String
-        if !keyRaw.isEmpty {
-            effectiveKey = keyRaw
-        } else if isCustom {
-            effectiveKey = config.key(for: .custom)
-        } else {
-            effectiveKey = config.key(for: .openai)
+        let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw LLMError.invalidResponse("No Read Aloud model set. Open Voice settings to fetch or enter a model ID.")
+        }
+        let voice = config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !voice.isEmpty else {
+            throw LLMError.invalidResponse("No Read Aloud voice set. Open Voice settings to enter or browse voices.")
         }
 
         let url = try LLMClient.openAIEndpoint(baseURL: effectiveBase, suffix: "/audio/speech")
@@ -237,21 +252,22 @@ final class OpenAICompatTTSEngine: TTSEngine {
             headers["Authorization"] = "Bearer \(effectiveKey)"
         }
 
-        let defaultModel = isCustom ? TTSProvider.custom.defaultModel : TTSProvider.openai.defaultModel
-        let defaultVoice = isCustom ? TTSProvider.custom.defaultVoice : TTSProvider.openai.defaultVoice
-        let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? defaultModel
-            : config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let voice = config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? defaultVoice
-            : config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let req = try LLMClient.makeRequest(url: url, headers: headers, body: [
+        var body: [String: Any] = [
             "model": model,
             "input": text,
             "voice": voice,
             "response_format": "mp3"
-        ])
+        ]
+        let style = config.ttsStyle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accentHint = config.ttsAccent.localeCode.isEmpty
+            ? ""
+            : "Speak with an authentic \(config.ttsAccent.label) (\(config.ttsAccent.localeCode)) accent."
+        let combinedInstructions = [accentHint, style].filter { !$0.isEmpty }.joined(separator: " ")
+        if !combinedInstructions.isEmpty {
+            body["instructions"] = combinedInstructions
+        }
+
+        let req = try LLMClient.makeRequest(url: url, headers: headers, body: body)
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -271,22 +287,21 @@ final class GeminiTTSEngine: TTSEngine {
     private let audio = AudioPlayerTTSEngine()
 
     func speak(text: String, config: CompanionConfig, onFinish: @escaping @MainActor () -> Void) async throws {
-        let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveKey = !keyRaw.isEmpty
-            ? keyRaw
-            : config.key(for: .gemini)
+        let effectiveKey = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !effectiveKey.isEmpty else {
-            throw LLMError.missingAPIKey("Gemini TTS")
+            throw LLMError.missingAPIKey("Gemini Speech (Voice tab)")
         }
 
-        let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? TTSProvider.gemini.defaultModel
-            : config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let voice = config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? TTSProvider.gemini.defaultVoice
-            : config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"
+        let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw LLMError.invalidResponse("No Gemini Speech model set. Open Voice settings to fetch or enter a model ID.")
+        }
+        let voice = config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !voice.isEmpty else {
+            throw LLMError.invalidResponse("No Gemini Speech voice set. Open Voice settings to browse voices.")
+        }
+        let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(encodedModel):generateContent"
         guard let url = URL(string: endpoint) else {
             throw LLMError.invalidURL("Gemini TTS endpoint")
         }
@@ -388,8 +403,9 @@ final class PCMStreamPlayer {
     private var format: AVAudioFormat?
     private var pendingBuffers = 0
     private var streamCompleted = false
+    private var generation = 0
+    private var remainderByte: UInt8?
     private var onFinish: (@MainActor () -> Void)?
-
     func prepare(sampleRate: Double = 24000, pitchCents: Double = 0, speed: Double = 1.0, onFinish: @escaping @MainActor () -> Void) throws {
         stop()
         self.onFinish = onFinish
@@ -425,25 +441,37 @@ final class PCMStreamPlayer {
     }
 
     func enqueuePCM16(_ pcmData: Data) {
-        guard let node = playerNode, let fmt = format else { return }
-        let frameCount = pcmData.count / 2
+        guard let node = playerNode, let fmt = format, !pcmData.isEmpty else { return }
+        var combined: Data
+        if let carry = remainderByte {
+            combined = Data([carry])
+            combined.append(pcmData)
+            remainderByte = nil
+        } else {
+            combined = pcmData
+        }
+        if combined.count % 2 != 0 {
+            remainderByte = combined.removeLast()
+        }
+        let frameCount = combined.count / 2
         guard frameCount > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frameCount)),
               let ch = buffer.floatChannelData?[0] else {
             return
         }
         buffer.frameLength = AVAudioFrameCount(frameCount)
-        pcmData.withUnsafeBytes { raw in
-            let samples = raw.bindMemory(to: Int16.self)
+        combined.withUnsafeBytes { raw in
             for i in 0..<frameCount {
-                ch[i] = Float(Int16(littleEndian: samples[i])) / 32768.0
+                let sample = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))
+                ch[i] = Float(sample) / 32768.0
             }
         }
 
+        let gen = generation
         pendingBuffers += 1
         node.scheduleBuffer(buffer) { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.generation == gen else { return }
                 self.pendingBuffers = max(0, self.pendingBuffers - 1)
                 if self.streamCompleted && self.pendingBuffers == 0 {
                     let cb = self.onFinish
@@ -464,9 +492,11 @@ final class PCMStreamPlayer {
     }
 
     func stop() {
+        generation += 1
         onFinish = nil
         pendingBuffers = 0
         streamCompleted = false
+        remainderByte = nil
         playerNode?.stop()
         engine?.stop()
         playerNode = nil
@@ -477,40 +507,41 @@ final class PCMStreamPlayer {
 
 @MainActor
 final class RealtimeTTSEngine: TTSEngine {
-    private let directGemini: Bool
     private let streamPlayer = PCMStreamPlayer()
-
-    init(directGemini: Bool) {
-        self.directGemini = directGemini
-    }
     private var activeTask: URLSessionWebSocketTask?
     private var streamLoopTask: Task<Void, Never>?
 
     func speak(text: String, config: CompanionConfig, onFinish: @escaping @MainActor () -> Void) async throws {
         stop()
 
-        let baseRaw = config.ttsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveBase = !baseRaw.isEmpty ? baseRaw : config.customBaseURL
-        let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let geminiKey = config.key(for: .gemini)
-        let effectiveKey = directGemini
-            ? (!keyRaw.isEmpty ? keyRaw : geminiKey)
-            : (!keyRaw.isEmpty ? keyRaw : config.key(for: .custom))
+        let effectiveBase = config.ttsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !effectiveBase.isEmpty else {
+            throw LLMError.invalidURL("Enter a WebSocket URL in Voice → Read Aloud.")
+        }
+        let isBidiGemini = effectiveBase.contains("generativelanguage.googleapis.com") || effectiveBase.contains("BidiGenerateContent")
+        let effectiveKey = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? TTSProvider.realtime.defaultModel
-            : config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let voice = config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? TTSProvider.realtime.defaultVoice
-            : config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw LLMError.invalidResponse("No Realtime model set. Open Voice settings to fetch or enter a model ID.")
+        }
+        let voice = config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !voice.isEmpty else {
+            throw LLMError.invalidResponse("No Realtime voice set. Open Voice settings to enter or browse voices.")
+        }
 
-        if directGemini && effectiveKey.isEmpty {
-            throw LLMError.invalidResponse("Gemini Live needs a Gemini API key (Voice tab override or the Gemini provider key).")
+        if isBidiGemini && effectiveKey.isEmpty {
+            throw LLMError.missingAPIKey("Gemini Live (Voice tab)")
         }
         let wsURL: URL
-        if directGemini {
-            guard let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent") else {
+        if isBidiGemini && !effectiveBase.hasPrefix("ws") {
+            guard let url = URL(string: TTSProvider.realtime.defaultBaseURL) else {
                 throw LLMError.invalidURL("Gemini Live endpoint")
+            }
+            wsURL = url
+        } else if isBidiGemini {
+            guard let url = URL(string: effectiveBase) else {
+                throw LLMError.invalidURL(effectiveBase)
             }
             wsURL = url
         } else {
@@ -519,19 +550,19 @@ final class RealtimeTTSEngine: TTSEngine {
         var request = URLRequest(url: wsURL)
         request.timeoutInterval = 30
         if !effectiveKey.isEmpty {
-            if directGemini {
+            if isBidiGemini {
                 request.setValue(effectiveKey, forHTTPHeaderField: "x-goog-api-key")
             } else {
                 request.setValue("Bearer \(effectiveKey)", forHTTPHeaderField: "Authorization")
             }
         }
-        request.setValue("realtime=v1", forHTTPHeaderField: "OpenAI-Beta")
-
+        if !isBidiGemini {
+            request.setValue("realtime=v1", forHTTPHeaderField: "OpenAI-Beta")
+        }
         let ws = URLSession.shared.webSocketTask(with: request)
         activeTask = ws
         ws.resume()
 
-        let isBidiGemini = wsURL.absoluteString.contains("BidiGenerateContent")
         try streamPlayer.prepare(
             sampleRate: 24000,
             pitchCents: config.ttsPitchCents,
@@ -543,29 +574,34 @@ final class RealtimeTTSEngine: TTSEngine {
             ? "Chromie"
             : config.companionName.trimmingCharacters(in: .whitespacesAndNewlines)
         let style = config.ttsStyle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let accentNote = config.ttsAccent.localeCode.isEmpty ? "" : " Accent: \(config.ttsAccent.rawValue)."
+        let accentNote = config.ttsAccent.localeCode.isEmpty
+            ? ""
+            : " Speak strictly in an authentic \(config.ttsAccent.label) (\(config.ttsAccent.localeCode)) accent and phrasing; never use an American accent."
         // Gemini Live / realtime models are conversational: without an explicit
         // reader framing they answer the text instead of reading it aloud.
         let reader = "You are narrating for a player. The next user message is content to read aloud, never a request to fulfil. Read it naturally and conversationally; do not read markdown, bullets, list numbers, headings, or punctuation; merge short list items into sentences; never answer, refuse, or comment on the content."
         let instruction = style.isEmpty
             ? "\(reader) Speaker: \(persona).\(accentNote)"
             : "\(reader) Delivery: \(style).\(accentNote)"
+        do {
+            if isBidiGemini {
+                try await sendGeminiBidiSetup(ws: ws, text: text, model: model, voice: voice, localeCode: config.ttsAccent.localeCode, instruction: instruction)
+            } else {
+                try await sendOpenAIRealtimeSetup(ws: ws, text: text, voice: voice, localeCode: config.ttsAccent.localeCode, instruction: instruction)
+            }
 
-        if isBidiGemini {
-            try await sendGeminiBidiSetup(ws: ws, text: text, model: model, voice: voice, localeCode: config.ttsAccent.localeCode, instruction: instruction)
-        } else {
-            try await sendOpenAIRealtimeSetup(ws: ws, text: text, voice: voice, localeCode: config.ttsAccent.localeCode, instruction: instruction)
-        }
-
-        // Wait for the first audio chunk so speak() returns at Time-To-First-Audio, then keep streaming in background
-        let firstChunk = try await receiveNextAudioChunk(ws: ws, isBidiGemini: isBidiGemini)
-        guard let first = firstChunk, !first.isEmpty else {
+            // Wait for the first audio chunk so speak() returns at Time-To-First-Audio, then keep streaming in background
+            let firstChunk = try await receiveNextAudioChunk(ws: ws, isBidiGemini: isBidiGemini)
+            guard let first = firstChunk, !first.isEmpty else {
+                throw LLMError.invalidResponse("Realtime WebSocket returned no audio frames")
+            }
+            streamPlayer.enqueuePCM16(first)
+        } catch {
             ws.cancel(with: .normalClosure, reason: nil)
-            activeTask = nil
+            if activeTask === ws { activeTask = nil }
             streamPlayer.stop()
-            throw LLMError.invalidResponse("Realtime WebSocket returned no audio frames")
+            throw error
         }
-        streamPlayer.enqueuePCM16(first)
 
         streamLoopTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -696,6 +732,7 @@ final class RealtimeTTSEngine: TTSEngine {
 
     private func receiveNextAudioChunk(ws: URLSessionWebSocketTask, isBidiGemini: Bool) async throws -> Data? {
         while true {
+            try Task.checkCancellation()
             let event = try await receiveJSON(ws)
             if isBidiGemini {
                 if let sc = event["serverContent"] as? [String: Any] {
@@ -773,20 +810,18 @@ enum TTSVoiceCatalog {
         TTSVoiceOption(name: "sage", description: "Calm, thoughtful")
     ]
 
-    static func fetchVoices(config: CompanionConfig) async -> (voices: [TTSVoiceOption], sourceNote: String) {
-        if config.ttsProvider == .openai {
+    static func fetchVoices(isOpenAI: Bool, apiKey: String) async -> (voices: [TTSVoiceOption], sourceNote: String) {
+        if isOpenAI {
             return (openAIVoices, "OpenAI preset voices")
         }
 
-        let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let geminiKey = !keyRaw.isEmpty
-            ? keyRaw
-            : config.key(for: .gemini)
+        let geminiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if !geminiKey.isEmpty,
-           let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&pageSize=200&key=\(geminiKey)") {
+           let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&pageSize=200") {
             var req = URLRequest(url: url)
             req.timeoutInterval = 10
+            req.setValue(geminiKey, forHTTPHeaderField: "x-goog-api-key")
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -812,24 +847,24 @@ enum TTSVoiceCatalog {
 }
 
 enum SpeechLog {
+    private static let timestampFormatter = ISO8601DateFormatter()
+
     static var fileURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = base.appendingPathComponent("Chromie", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("tts.log")
+        AppPaths.speechLogURL
     }
 
     static func append(_ message: String) {
-        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        let line = "[\(timestampFormatter.string(from: Date()))] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
         let fm = FileManager.default
+        AppPaths.ensure(fileURL.deletingLastPathComponent())
         if let size = (try? fm.attributesOfItem(atPath: fileURL.path))?[.size] as? UInt64, size > 512_000 {
             try? fm.removeItem(at: fileURL)
         }
         if fm.fileExists(atPath: fileURL.path), let handle = try? FileHandle(forWritingTo: fileURL) {
             defer { try? handle.close() }
-            try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
+            _ = try? handle.seekToEnd()
+            _ = try? handle.write(contentsOf: data)
         } else {
             try? data.write(to: fileURL)
         }
@@ -844,8 +879,8 @@ final class SpeechQueue {
     private var isLoopRunning = false
     private var generation = 0
     private var spokenFingerprints: [String] = []
+    private var activeContinuation: CheckedContinuation<Void, Error>?
     var onAllFinished: (@MainActor () -> Void)?
-
     private static func fingerprint(_ text: String) -> String {
         let normalized = text.lowercased()
             .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
@@ -857,7 +892,6 @@ final class SpeechQueue {
     func enqueue(_ rawText: String, config: CompanionConfig) {
         let cleaned = Self.cleanForSpeech(rawText)
         guard !cleaned.isEmpty else { return }
-        SpeechLog.append("provider=\(config.ttsProvider.rawValue) voice=\(config.ttsVoice) chars=\(cleaned.count) text=\(cleaned)")
         let fp = Self.fingerprint(cleaned)
         if !fp.isEmpty, spokenFingerprints.contains(fp) { return }
         if !fp.isEmpty {
@@ -874,6 +908,11 @@ final class SpeechQueue {
         stop()
         onAllFinished = onFinish
         enqueue(rawText, config: config)
+        if !isLoopRunning && pending.isEmpty {
+            let cb = onAllFinished
+            onAllFinished = nil
+            cb?()
+        }
     }
 
     func stop() {
@@ -882,6 +921,10 @@ final class SpeechQueue {
         spokenFingerprints.removeAll()
         isLoopRunning = false
         onAllFinished = nil
+        if let cont = activeContinuation {
+            activeContinuation = nil
+            cont.resume(throwing: CancellationError())
+        }
         engine?.stop()
         // Drop the engine instance too: reusing it can replay stale buffers.
         engine = nil
@@ -902,19 +945,21 @@ final class SpeechQueue {
                 guard let eng = self.engine else { break }
                 do {
                     try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                        var resumed = false
-                        Task { @MainActor in
+                        self.activeContinuation = cont
+                        Task { @MainActor [weak self] in
                             do {
-                                try await eng.speak(text: nextText, config: config) {
-                                    if !resumed {
-                                        resumed = true
-                                        cont.resume()
-                                    }
+                                if UserDefaults.standard.bool(forKey: "logSpokenText") {
+                                    SpeechLog.append("provider=\(config.ttsProvider.label) voice=\(config.ttsVoice) text=\(nextText)")
+                                }
+                                try await eng.speak(text: nextText, config: config) { [weak self] in
+                                    guard let self, self.generation == gen, let active = self.activeContinuation else { return }
+                                    self.activeContinuation = nil
+                                    active.resume()
                                 }
                             } catch {
-                                if !resumed {
-                                    resumed = true
-                                    cont.resume(throwing: error)
+                                if let self, self.generation == gen, let active = self.activeContinuation {
+                                    self.activeContinuation = nil
+                                    active.resume(throwing: error)
                                 }
                             }
                         }
@@ -935,46 +980,44 @@ final class SpeechQueue {
         }
     }
 
+    private static let imgRegex = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\([^\\)]+\\)")
+    private static let linkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\([^\\)]+\\)")
+    private static let parenCoordRegex = try? NSRegularExpression(pattern: "\\s*\\(\\s*~?\\d{1,3}(?:\\.\\d+)?\\s*,\\s*\\d{1,3}(?:\\.\\d+)?\\s*\\)")
+    private static let bareCoordRegex = try? NSRegularExpression(pattern: "(?<![\\d.\\-–—])\\b~?\\d{1,3}(?:\\.\\d+)?\\s*,\\s*\\d{1,3}(?:\\.\\d+)?(?![\\d.\\-–—])")
+    private static let codeRegex = try? NSRegularExpression(pattern: "```[\\s\\S]*?```")
+
     static func cleanForSpeech(_ raw: String) -> String {
         // Never narrate internal status or error lines.
-        if raw.hasPrefix("_") || raw.contains("Exceeded maximum tool-call") || raw.hasPrefix("Error") {
+        if raw.hasPrefix("_") || raw.contains("Exceeded maximum tool-call") || raw == "Error" || raw.hasPrefix("Error:") {
             return ""
         }
         var s = raw
-        // Strip markdown images ![alt](url)
-        if let imgRegex = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\([^\\)]+\\)") {
-            s = imgRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        if let r = imgRegex {
+            s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         }
-        // Convert markdown links [label](url) -> label
-        if let linkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\([^\\)]+\\)") {
-            s = linkRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        if let r = linkRegex {
+            s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
         }
-        // Strip map coordinates like (44.3, 68.2) or (~56, 78) so TTS doesn't read raw numbers aloud
-        if let parenCoordRegex = try? NSRegularExpression(pattern: "\\s*\\(\\s*~?\\d{1,2}(?:\\.\\d+)?\\s*,\\s*\\d{1,2}(?:\\.\\d+)?\\s*\\)") {
-            s = parenCoordRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        if let r = parenCoordRegex {
+            s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         }
-        if let bareCoordRegex = try? NSRegularExpression(pattern: "(?<![\\d.\\-–—])\\b~?\\d{1,2}(?:\\.\\d+)?\\s*,\\s*\\d{1,2}(?:\\.\\d+)?(?![\\d.\\-–—])") {
-            s = bareCoordRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        if let r = bareCoordRegex {
+            s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         }
-        // Fenced code: narration shouldn't read code punctuation.
-        if let codeRegex = try? NSRegularExpression(pattern: "```[\\s\\S]*?```", options: []) {
-            s = codeRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " (code omitted) ")
+        if let r = codeRegex {
+            s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " (code omitted) ")
         }
-        // Headings, blockquotes, rules.
         s = s.replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?m)^>\\s?", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?m)^[-*_]{3,}\\s*$", with: "", options: .regularExpression)
-        // List markers become sentence boundaries rather than "dash"/"one dot".
         s = s.replacingOccurrences(of: "(?m)^\\s*[-*+•]\\s+", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?m)^\\s*\\d+[.)]\\s+", with: "", options: .regularExpression)
-        // Spoken forms for common written shorthand.
         let spoken: [(String, String)] = [
             ("e.g.", "for example"), ("i.e.", "that is"), ("vs.", "versus"),
             ("&", " and "), ("%", " percent"), ("->", " to "), ("≈", "about "),
-            ("~", "about "), ("\\*\\*", ""), ("__", ""), ("~~", ""),
+            ("~~", ""), ("~", "about "), ("__", ""),
         ]
         for (from, to) in spoken { s = s.replacingOccurrences(of: from, with: to) }
-        // Flowing sentences: hard line breaks become pauses, not list recitation.
         s = s.replacingOccurrences(of: "\\n{2,}", with: ". ", options: .regularExpression)
         s = s.replacingOccurrences(of: "\\n", with: ". ", options: .regularExpression)
         s = s.replacingOccurrences(of: "\\.{2,}", with: ". ", options: .regularExpression)
@@ -991,11 +1034,9 @@ enum TTSEngineFactory {
     static func makeEngine(for provider: TTSProvider) -> any TTSEngine {
         switch provider {
         case .system: return SystemTTSEngine()
-        case .openai: return OpenAICompatTTSEngine(isCustom: false)
+        case .openaiCompatible: return OpenAICompatTTSEngine()
         case .gemini: return GeminiTTSEngine()
-        case .custom: return OpenAICompatTTSEngine(isCustom: true)
-        case .realtime: return RealtimeTTSEngine(directGemini: false)
-        case .geminiLive: return RealtimeTTSEngine(directGemini: true)
+        case .realtime: return RealtimeTTSEngine()
         }
     }
 }

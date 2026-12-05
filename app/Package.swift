@@ -11,7 +11,8 @@ let package = Package(
         .executableTarget(
             name: "Chromie",
             dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
-            path: "Sources/Chromie"
+            path: "Sources/Chromie",
+            resources: [.copy("Resources/memory-review.md")]
         )
     ]
 )

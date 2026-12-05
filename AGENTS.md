@@ -9,7 +9,7 @@ Two deliverables shipped together:
 - `app/` — SwiftUI/AppKit menu-bar + floating overlay app (Swift package, macOS 14+, bundle id `sh.trav.chromie`).
 - `addon/Chromie/` — WoW addon: chat tab, `/ask`, `/next`, `/dun`, `/way`, pixel bridge, `ChromieDB` SavedVariables.
 
-Transport between them: SavedVariables (`WTF/Account/<account>/SavedVariables/Chromie.lua`), a pixel-encoded frame read with ScreenCaptureKit, and the WoW chat log (`[ChromieAsk]` marker, opt-in only).
+The app receives questions through ScreenCaptureKit's pixel bridge. SavedVariables (`WTF/Account/<account>/SavedVariables/Chromie.lua`) provide character data, not a fallback question queue.
 
 ## Layout
 
@@ -20,7 +20,7 @@ app/Sources/Chromie/
   Views/OverlayView.swift         chat UI, header/composer, waypoint pills
   Views/OverlayWindow.swift       FloatingPanel (NSPanel), drag/resize helpers
   Views/InlineRichText.swift      flow layout that renders coords as pills
-  Views/SettingsView.swift        tabs: Persona, AI, Voice, HUD, WoW
+  SettingsView.swift               tabs: Persona, AI, Voice, HUD, WoW, Access, Memory
   Views/AboutView.swift           version, links, diagnostics
   DesignSystem.swift              Chrome metrics/colors, button styles
   LLMClient.swift                 providers, tool loop, CompanionConfig (UserDefaults)
@@ -28,12 +28,13 @@ app/Sources/Chromie/
   TTSClient.swift                 TTS engines, speech queue, markdown→speech cleanup
   AddonInstaller.swift            WoW client detection, install/enable/disable/remove
   Keychain.swift                  API keys (never in UserDefaults)
-  PathWatcher.swift               FSEvents for SavedVariables + chat log
-  LogWatcher.swift                chat-log tail
+  PathWatcher.swift               FSEvents for SavedVariables
   PixelBridge.swift               ScreenCaptureKit pixel decode
   MarkdownView.swift              block parser, inline linkify for coordinates
-  MemoryStore.swift               sessions.json, WTF parsing, log path detection
-  MemoryFiles.swift               USER.md/MEMORY.md, notes, session transcripts, search/write
+  MemoryStore.swift               memory.json history, WoW character parsing
+  MemoryFiles.swift               curated Markdown and legacy mirror retirement
+  MemoryReview.swift              ephemeral chat search index and review validation
+  MemoryReviewView.swift          local search and approval UI
 addon/Chromie/                     Core.lua, Modules/Companion.lua, Modules/Coords.lua
 scripts/                           build-app.sh, package-release.sh, setup-notarization.sh, install-addon.sh
 docs/                              hero.png, screenshot.png, settings.png
@@ -75,6 +76,7 @@ Bifrost facts that matter: `/v1/realtime` works with `gemini/gemini-4-live`; `/v
 - Signing secrets are environment-scoped (`release`): `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `DEVELOPER_TEAM_ID`. Team `KMWQ959CHU`.
 - `main` is protected (PR + required "Build, Sign & Package (macOS)" check, admin bypass); `v*` tags are protected; actions are SHA-pinned with pinning required.
 - Homebrew cask: `tmcinerney/homebrew-tap` (`Casks/chromie.rb`), bumped from release digests.
+- Batch related changes on `main`; use a local debug build for UI smoke checks. Tag once after validating a release candidate, then update Homebrew from that one signed artifact.
 
 ## Conventions and gotchas
 
@@ -82,7 +84,7 @@ Bifrost facts that matter: `/v1/realtime` works with `gemini/gemini-4-live`; `/v
 - Chrome tokens (`Chrome.headerHeight/rowHeight/iconFrame/pickerWidth/gold/arcane`) are the only layout/color primitives. Primary buttons use `GoldProminentButtonStyle`, secondary `ChromeSecondaryButtonStyle`; no raw `.cyan` or system accent for chrome.
 - Settings sections take `helpID/helpText/helpState` for the `?` badge and `trailing` for header actions.
 - API keys: keychain only; `CompanionConfig.save()` must strip keys from `providerProfiles` and legacy `apiKey`/`ttsAPIKey`/`sttAPIKey`.
-- Memory: `MemoryFiles` owns `~/Library/Application Support/Chromie/memory` — USER.md (1375 chars), MEMORY.md (2200), `notes/YYYY-MM-DD.md`, `sessions/<slug>-<id>.md`. `MemoryStore.save` mirrors sessions to Markdown. Prompt injection happens in `LLMClient.systemPrompt` via `curatedBlock()`; tools `memory_search`/`memory_write` live in `MemoryIntegration`.
+- `memory.json` is authoritative for chat history. Search uses an in-memory SQLite FTS index; never write a second transcript or sticky search index. Review requests must not use normal chat prompts, history persistence, tool calls, or speech. Treat returned proposals as untrusted and apply only with user approval and a surviving source turn.
 - SavedVariables contract: `ChromieDB.lastAsk = { question, context, quests, time }`, `ChromieDB.character = { name, realm, level, class, classFile, race, faction, zone, sex, quests }`. Parsing lives in `MemoryStore`.
 - Chat input is a `ChatEdit_SendText` wrapper plus tab focus hook; `/`-prefixed text must pass through untouched. Never echo the question into chat (it gets read aloud by accessibility TTS).
 - TTS must narrate, not recite markdown: `SpeechQueue.cleanForSpeech` strips list markers/headings/code/URLs and rewrites line breaks into sentences. Realtime engines get an explicit "read aloud, never answer" instruction.

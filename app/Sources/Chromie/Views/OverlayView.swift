@@ -60,6 +60,8 @@ struct CompanionAvatarView: View {
 
 struct OverlayView: View {
     @ObservedObject var state: CompanionState
+    @ViewState private var pendingHistoryID: UUID?
+    @ViewState private var deletingChat = false
 
     private var showChrome: Bool {
         !state.config.minimalInGame
@@ -71,8 +73,110 @@ struct OverlayView: View {
             || state.entries.isEmpty
     }
 
+    private var isTrackerResting: Bool {
+        state.config.overlayStyle == .wowTracker && !showChrome
+    }
+
+    private var useFloatingChrome: Bool {
+        state.config.minimalInGame && !state.showSettings && !state.isCollapsed && !state.entries.isEmpty
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
+            if useFloatingChrome {
+                ZStack {
+                    messageFeed
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .top) {
+                    VStack(spacing: 0) {
+                        headerBar
+                        sessionBar
+                    }
+                    .background(.ultraThinMaterial)
+                    .background(Color.black.opacity(0.60))
+                    .opacity(showChrome ? 1 : 0)
+                    .allowsHitTesting(showChrome)
+                }
+                .overlay(alignment: .bottom) {
+                    inputBar
+                        .background(.ultraThinMaterial)
+                        .background(Color.black.opacity(0.60))
+                        .opacity(showChrome ? 1 : 0)
+                        .allowsHitTesting(showChrome)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    headerBar
+                    if !state.isCollapsed {
+                        if state.showSettings {
+                            SettingsView(state: state)
+                        } else {
+                            sessionBar
+                            messageFeed
+                            inputBar
+                        }
+                    }
+                }
+            }
+        }
+        .background(
+            ZStack {
+                if !isTrackerResting {
+                    Color.black.opacity(showChrome ? 0.55 : 0.28)
+                }
+                if showChrome {
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+            }
+        )
+        .opacity((!state.config.opacityOnlyInWoW || state.isWoWActive) && !state.isHoveringOverlay ? state.config.opacity : 1.0)
+        .environment(\.colorScheme, .dark)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(showChrome ? 0.15 : 0.0), lineWidth: 1)
+        )
+        .overlay(alignment: .bottomTrailing) {
+            if showChrome {
+                ZStack {
+                    Image(systemName: "line.diagonal")
+                        .font(.system(size: 7, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.28))
+                        .rotationEffect(.degrees(90))
+                    WindowResizeGrip()
+                }
+                .frame(width: 14, height: 14)
+                .padding(3)
+                .help("Drag to resize")
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.16)) {
+                state.isHoveringOverlay = hovering
+            }
+        }
+        .alert(deletingChat ? "Delete this chat?" : "Clear this chat?", isPresented: Binding(
+            get: { pendingHistoryID != nil },
+            set: { if !$0 { pendingHistoryID = nil } }
+        ), presenting: pendingHistoryID) { id in
+            Button(deletingChat ? "Delete Chat" : "Clear Chat", role: .destructive) {
+                guard state.activeSessionID == id else { return }
+                if deletingChat { state.deleteActiveSession() } else { state.clearHistory() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This removes the chat from history and search. Approved memory stays.")
+        }
+        .alert("Could Not Save History", isPresented: $state.historySaveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your chat has not changed.")
+        }
+    }
+
+    @ViewBuilder
+    private var headerBar: some View {
             Group {
                 HStack(spacing: Chrome.itemSpacing) {
                 HStack(spacing: 6) {
@@ -130,7 +234,7 @@ struct OverlayView: View {
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(1)
-                .help(!state.isWatching ? "Resume log watcher" : (state.isWoWRunning ? "WoW running — watching chat log (click to pause)" : "WoW not running — watcher armed (click to pause)"))
+                .help(!state.isWatching ? "Listen for WoW questions" : "Pause WoW questions")
 
                 WindowDragArea()
                     .frame(minWidth: 8, maxHeight: 22)
@@ -179,53 +283,10 @@ struct OverlayView: View {
             }
             .opacity(showChrome ? 1 : 0)
             .allowsHitTesting(showChrome)
-
-            if !state.isCollapsed {
-                if state.showSettings {
-                    SettingsView(state: state)
-                } else {
-                    chatContent
-                }
-            }
-        }
-        .background(
-            ZStack {
-                Color.black.opacity(showChrome ? 0.55 : 0.28)
-                if showChrome {
-                    Rectangle().fill(.ultraThinMaterial)
-                }
-            }
-        )
-        .opacity((!state.config.opacityOnlyInWoW || state.isWoWActive) && !state.isHoveringOverlay ? state.config.opacity : 1.0)
-        .environment(\.colorScheme, .dark)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.white.opacity(showChrome ? 0.15 : 0.05), lineWidth: 1)
-        )
-        .overlay(alignment: .bottomTrailing) {
-            if showChrome {
-                ZStack {
-                    Image(systemName: "line.diagonal")
-                        .font(.system(size: 7, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.28))
-                        .rotationEffect(.degrees(90))
-                    WindowResizeGrip()
-                }
-                .frame(width: 14, height: 14)
-                .padding(3)
-                .help("Drag to resize")
-            }
-        }
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.16)) {
-                state.isHoveringOverlay = hovering
-            }
-        }
     }
 
     @ViewBuilder
-    private var chatContent: some View {
+    private var sessionBar: some View {
         Group {
             HStack(spacing: 8) {
             if state.isRenamingChat {
@@ -270,9 +331,21 @@ struct OverlayView: View {
                     Button("Rename Chat...") {
                         state.beginRenameActiveSession()
                     }
+                    if !state.entries.isEmpty {
+                        Button("Review This Chat for Memory…") {
+                            state.memoryReviewChatID = state.activeSessionID
+                            state.settingsTab = .memory
+                            state.showSettings = true
+                        }
+                        Button("Clear Chat…", role: .destructive) {
+                            deletingChat = false
+                            pendingHistoryID = state.activeSessionID
+                        }
+                    }
                     if state.sessions.count > 1 {
-                        Button("Delete Current Chat", role: .destructive) {
-                            state.deleteActiveSession()
+                        Button("Delete Current Chat…", role: .destructive) {
+                            deletingChat = true
+                            pendingHistoryID = state.activeSessionID
                         }
                     }
                 } label: {
@@ -326,19 +399,6 @@ struct OverlayView: View {
                 .buttonStyle(.plain)
                 .disabled(state.isCompacting)
             }
-            if !state.entries.isEmpty {
-                Button {
-                    state.clearHistory()
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Clear chat history & memory")
-            }
         }
         .frame(height: Chrome.rowHeight)
         .padding(.horizontal, Chrome.horizontalPadding)
@@ -348,7 +408,10 @@ struct OverlayView: View {
         }
         .opacity(showChrome ? 1 : 0)
         .allowsHitTesting(showChrome)
+    }
 
+    @ViewBuilder
+    private var messageFeed: some View {
         if state.entries.isEmpty {
             VStack(spacing: 8) {
                 Spacer()
@@ -366,6 +429,7 @@ struct OverlayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
+            VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if !state.activeSession.summary.isEmpty {
@@ -426,7 +490,7 @@ struct OverlayView: View {
                                 }
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.white.opacity(0.05))
+                                .background(Color.white.opacity(isTrackerResting ? 0 : 0.05))
                                 .cornerRadius(8)
 
                                 // Companion response
@@ -437,7 +501,7 @@ struct OverlayView: View {
                                             Text(state.config.companionName.isEmpty ? "Chromie" : state.config.companionName)
                                                 .font(.caption.weight(.semibold))
                                                 .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.35))
-                                            Spacer()
+                                                .help(entry.provider)
                                             if !entry.isLoading && !entry.answer.isEmpty && !entry.answer.hasPrefix("_Running ") {
                                                 Button {
                                                     state.toggleSpeak(entry: entry)
@@ -478,25 +542,31 @@ struct OverlayView: View {
                                                     .foregroundColor(.green)
                                             }
 
-                                            if !entry.provider.isEmpty {
-                                                Text(entry.provider)
-                                                    .font(.caption2)
-                                                    .foregroundColor(.white.opacity(0.5))
+                                            if entry.provider == "Error" {
+                                                Text("Error")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundColor(.red)
                                             }
                                         }
                                     }
                                 }
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Chrome.gold.opacity(0.06))
+                                .background(Chrome.gold.opacity(isTrackerResting ? 0 : 0.06))
                                 .cornerRadius(8)
                             }
                             .id(entry.id)
                         }
                     }
                     .background(SlimScrollbars())
+                    .shadow(
+                        color: state.config.overlayStyle == .wowTracker ? .black.opacity(0.95) : .clear,
+                        radius: state.config.overlayStyle == .wowTracker ? 1.2 : 0,
+                        x: 1,
+                        y: 1
+                    )
                     .padding(10)
-                    .padding(.bottom, state.entries.count > 1 ? 26 : 0)
+                    .padding(.bottom, 4)
                 }
                 .onAppear {
                     state.focusedEntryIndex = state.entries.count - 1
@@ -527,8 +597,9 @@ struct OverlayView: View {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if state.entries.count > 1 && showChrome {
+                if state.entries.count > 1 && showChrome {
+                    HStack {
+                        Spacer()
                         TurnJumperPill(
                             entries: state.entries,
                             focusedIndex: $state.focusedEntryIndex,
@@ -537,14 +608,18 @@ struct OverlayView: View {
                     }
                 }
             }
+            }
         }
+    }
 
+    @ViewBuilder
+    private var inputBar: some View {
         Group {
             Divider().overlay(Color.white.opacity(0.12))
 
         if state.draftQuestion.hasPrefix("/") && !state.draftQuestion.contains(" ") {
             let query = state.draftQuestion.lowercased()
-            let matches = SlashCommandItem.all.filter { $0.cmd.hasPrefix(query) }
+            let matches = state.allSlashCommands.filter { $0.cmd.hasPrefix(query) }
             if !matches.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(matches) { item in
@@ -612,6 +687,44 @@ struct OverlayView: View {
                 .padding(.top, 4)
         }
 
+        if state.liveCallState.isActive {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(liveDotColor)
+                    .frame(width: 7, height: 7)
+                Text(state.liveCallState.statusLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Button {
+                    state.toggleLiveMute()
+                } label: {
+                    Image(systemName: state.isLiveMicMuted ? "mic.slash.fill" : "mic.fill")
+                        .font(.caption)
+                        .foregroundColor(state.isLiveMicMuted ? .orange : .white.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+                .help(state.isLiveMicMuted ? "Unmute live microphone" : "Mute live microphone")
+
+                Button {
+                    state.stopLiveCall()
+                } label: {
+                    Label("End", systemImage: "phone.down.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.red.opacity(0.85))
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .help("End live voice chat")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.green.opacity(0.14))
+        }
+
         HStack(spacing: 6) {
             Button {
                 state.snapScreenshot()
@@ -629,7 +742,16 @@ struct OverlayView: View {
                     .foregroundColor(state.isRecordingVoice ? .red : Chrome.gold)
             }
             .buttonStyle(.plain)
-            .help(state.isRecordingVoice ? "Stop and transcribe" : "Ask by voice (\(state.config.sttProvider.rawValue))")
+            .help(state.isRecordingVoice ? "Stop and transcribe" : "Ask by voice (\(state.config.sttProvider.label))")
+
+            Button {
+                state.toggleLiveCall()
+            } label: {
+                Image(systemName: state.liveCallState.isActive ? "phone.down.circle.fill" : "waveform.circle.fill")
+                    .foregroundColor(state.liveCallState.isActive ? .red : Chrome.gold)
+            }
+            .buttonStyle(.plain)
+            .help(state.liveCallState.isActive ? "End two-way Gemini Live voice chat" : "Start two-way Gemini Live voice chat")
 
             TextField(
                 "",
@@ -651,7 +773,6 @@ struct OverlayView: View {
                 state.sendDraft()
             }
             .buttonStyle(GoldProminentButtonStyle())
-            .disabled(state.draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .controlSize(.small)
             .disabled(
                 state.draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -665,6 +786,16 @@ struct OverlayView: View {
         }
         .opacity(showChrome ? 1 : 0)
         .allowsHitTesting(showChrome)
+    }
+
+    private var liveDotColor: Color {
+        switch state.liveCallState {
+        case .listening: return .green
+        case .speaking: return Chrome.gold
+        case .connecting, .runningTool: return Chrome.arcane
+        case .error: return .red
+        case .idle: return .gray
+        }
     }
 
     private func markdownText(_ raw: String) -> AttributedString {
@@ -723,7 +854,8 @@ private struct TurnJumperPill: View {
         .background(Color.black.opacity(0.45))
         .cornerRadius(10)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.14), lineWidth: 1))
-        .padding(8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
     }
 }
 

@@ -1,55 +1,74 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import os
 import ScreenCaptureKit
 
 final class PixelBridgeWatcher: @unchecked Sendable {
-    private var timer: DispatchSourceTimer?
-    private var isPolling = false
-    private var lastSeq: Int = -1
-    private var lastPayload: String = ""
-    private let onPayload: (String) -> Void
-    private let onStatus: (String) -> Void
+    private struct State {
+        var timer: DispatchSourceTimer?
+        var isPolling = false
+        var lastSeq: Int = -1
+        var lastPayload: String = ""
+    }
 
-    init(onPayload: @escaping (String) -> Void, onStatus: @escaping (String) -> Void = { _ in }) {
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let onPayload: @MainActor (String) -> Void
+    private let onStatus: @MainActor (String) -> Void
+
+    init(onPayload: @escaping @MainActor (String) -> Void, onStatus: @escaping @MainActor (String) -> Void = { _ in }) {
         self.onPayload = onPayload
         self.onStatus = onStatus
     }
 
+    deinit {
+        stop()
+    }
+
     func start() {
-        guard timer == nil else { return }
-        let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        source.schedule(deadline: .now() + 0.5, repeating: .milliseconds(300))
-        source.setEventHandler { [weak self] in
-            self?.triggerPoll()
+        state.withLock { st in
+            guard st.timer == nil else { return }
+            let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            source.schedule(deadline: .now() + 0.5, repeating: .milliseconds(300))
+            source.setEventHandler { [weak self] in
+                self?.triggerPoll()
+            }
+            source.resume()
+            st.timer = source
         }
-        source.resume()
-        timer = source
     }
 
     func stop() {
+        let timer = state.withLock { st -> DispatchSourceTimer? in
+            let t = st.timer
+            st.timer = nil
+            st.isPolling = false
+            return t
+        }
         timer?.cancel()
-        timer = nil
     }
 
     private func triggerPoll() {
-        guard !isPolling else { return }
-        // Cheap gate: skip ShareableContent enumeration entirely when WoW is closed.
-        guard Self.wowIsRunning() else { return }
         guard CGPreflightScreenCaptureAccess() else { return }
-        isPolling = true
+        let shouldPoll = state.withLock { st -> Bool in
+            guard st.timer != nil, !st.isPolling else { return false }
+            st.isPolling = true
+            return true
+        }
+        guard shouldPoll else { return }
         Task.detached(priority: .utility) { [weak self] in
-            await self?.pollAsync()
-            self?.isPolling = false
+            guard let self else { return }
+            defer { self.state.withLock { $0.isPolling = false } }
+            let running = await MainActor.run { Self.wowIsRunning() }
+            guard running else { return }
+            await self.pollAsync()
         }
     }
 
+    @MainActor
     private static func wowIsRunning() -> Bool {
         NSWorkspace.shared.runningApplications.contains { app in
-            let name = app.localizedName ?? ""
-            let bid = app.bundleIdentifier ?? ""
-            return name.localizedCaseInsensitiveContains("World of Warcraft")
-                || bid.localizedCaseInsensitiveContains("worldofwarcraft")
+            WoWProcess.matches(name: app.localizedName, bundleID: app.bundleIdentifier)
         }
     }
 
@@ -58,19 +77,20 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
-            DispatchQueue.main.async { self.onStatus("Halted: \(error.localizedDescription)") }
-            stop()
+            await MainActor.run { self.onStatus("Halted: \(error.localizedDescription)") }
+            if !CGPreflightScreenCaptureAccess() {
+                stop()
+            }
             return
         }
         guard let wowWindow = content.windows.first(where: { win in
-                  let bid = win.owningApplication?.bundleIdentifier ?? ""
-                  let app = win.owningApplication?.applicationName ?? ""
-                  let isWoW = bid.localizedCaseInsensitiveContains("worldofwarcraft")
-                      || app.localizedCaseInsensitiveContains("World of Warcraft")
-                      || app.caseInsensitiveCompare("Wow") == .orderedSame
+                  let isWoW = WoWProcess.matches(
+                      name: win.owningApplication?.applicationName,
+                      bundleID: win.owningApplication?.bundleIdentifier
+                  )
                   return isWoW && win.windowLayer == 0 && win.frame.width > 300 && win.frame.height > 200
               }) else {
-            DispatchQueue.main.async { self.onStatus("WoW window not visible") }
+            await MainActor.run { self.onStatus("WoW window not visible") }
             return
         }
 
@@ -85,28 +105,31 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         do {
             img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         } catch {
-            // Stop polling immediately if Screen Recording permission is denied/revoked to prevent OS prompt spam
-            DispatchQueue.main.async { self.onStatus("Halted: \(error.localizedDescription)") }
-            stop()
+            await MainActor.run { self.onStatus("Halted: \(error.localizedDescription)") }
+            if !CGPreflightScreenCaptureAccess() {
+                stop()
+            }
             return
         }
 
         guard let data = readRGBA(img) else {
-            DispatchQueue.main.async { self.onStatus("RGBA read failed") }
+            await MainActor.run { self.onStatus("RGBA read failed") }
             return
         }
 
         if let (seq, payload) = decode(rgba: data, width: img.width, height: img.height) {
-            DispatchQueue.main.async { self.onStatus("Decoded seq \(seq) (\(payload.count)b)") }
-            if seq != lastSeq || payload != lastPayload {
-                lastSeq = seq
-                lastPayload = payload
-                DispatchQueue.main.async {
-                    self.onPayload(payload)
-                }
+            await MainActor.run { self.onStatus("Decoded seq \(seq) (\(payload.count)b)") }
+            let changed = state.withLock { st -> Bool in
+                guard seq != st.lastSeq || payload != st.lastPayload else { return false }
+                st.lastSeq = seq
+                st.lastPayload = payload
+                return true
+            }
+            if changed {
+                await MainActor.run { self.onPayload(payload) }
             }
         } else {
-            DispatchQueue.main.async { self.onStatus("Watching \(img.width)x\(img.height)") }
+            await MainActor.run { self.onStatus("Watching \(img.width)x\(img.height)") }
         }
     }
 

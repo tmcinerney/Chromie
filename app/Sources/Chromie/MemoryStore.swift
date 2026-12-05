@@ -101,10 +101,11 @@ struct CharacterProfile: Codable, Equatable {
             profile.level = lvl
         }
         if words.count >= 2 { profile.faction = words[1] }
-        if let classWord = words.first(where: { !$0.hasPrefix("(") && $0 != words.first && $0 != profile.faction && ["Warrior","Paladin","Hunter","Rogue","Priest","Shaman","Mage","Warlock","Druid"].contains($0) }) {
+        let knownClasses = ["Death Knight", "Demon Hunter", "Warrior", "Paladin", "Hunter", "Rogue", "Priest", "Shaman", "Mage", "Warlock", "Druid", "Monk", "Evoker"]
+        if let classWord = knownClasses.first(where: { second.contains($0) }) {
             profile.className = classWord
             if profile.classFile == "WARRIOR" && classWord != "Warrior" {
-                profile.classFile = classWord.uppercased()
+                profile.classFile = classWord.replacingOccurrences(of: " ", with: "").uppercased()
             }
         }
         if let third {
@@ -121,6 +122,7 @@ struct QAEntry: Identifiable, Codable {
     var hasScreenshot: Bool = false
     var provider: String = ""
     var answer: String = "Thinking..."
+    var spokenAnswer: String? = nil
     var isLoading: Bool = true
     var timestamp: Date = Date()
 }
@@ -143,39 +145,48 @@ struct PersistedMemory: Codable {
     var entries: [QAEntry]?
 }
 
+enum AppPaths {
+    static var supportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Chromie", isDirectory: true)
+    }
+    static var memoryDirectory: URL { supportDirectory.appendingPathComponent("memory", isDirectory: true) }
+    static var promptsDirectory: URL { supportDirectory.appendingPathComponent("prompts", isDirectory: true) }
+    static var speechLogURL: URL { supportDirectory.appendingPathComponent("tts.log") }
+    static var questieSQLiteURL: URL { supportDirectory.appendingPathComponent("questiedb_forever.sqlite") }
+
+    static func ensure(_ url: URL) {
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+}
+
 enum MemoryStore {
-    static func wtfAccountRoot(logPath: String) -> URL? {
-        let logURL = URL(fileURLWithPath: logPath)
-        let root = logURL.deletingLastPathComponent().deletingLastPathComponent()
+    static func wtfAccountRoot(_ root: URL) -> URL? {
         let accountRoot = root.appendingPathComponent("WTF/Account", isDirectory: true)
         return FileManager.default.fileExists(atPath: accountRoot.path) ? accountRoot : nil
     }
 
-    static func detectChatLogPath() -> String? {
-        let base = URL(fileURLWithPath: "/Applications/World of Warcraft")
-        for flavor in ["_forever_", "_classic_era_", "_classic_", "_retail_", "_anniversary_"] {
-            let candidate = base
-                .appendingPathComponent(flavor)
-                .appendingPathComponent("Logs")
-                .appendingPathComponent("WoWChatLog.txt")
-            if FileManager.default.fileExists(atPath: candidate.path) { return candidate.path }
-        }
-        return nil
-    }
-
     static var fileURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = base.appendingPathComponent("Chromie", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("memory.json")
+        AppPaths.supportDirectory.appendingPathComponent("memory.json")
     }
 
     static func load() -> PersistedMemory {
-        guard let data = try? Data(contentsOf: fileURL),
-              var decoded = try? JSONDecoder().decode(PersistedMemory.self, from: data) else {
-            let initial = ChatSession()
-            return PersistedMemory(activeSessionID: initial.id, sessions: [initial])
+        let fm = FileManager.default
+        if fm.fileExists(atPath: fileURL.path) {
+            if let data = try? Data(contentsOf: fileURL),
+               var decoded = try? JSONDecoder().decode(PersistedMemory.self, from: data) {
+                return finalizeLoaded(&decoded)
+            }
+            let backup = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("memory.corrupt-\(Int(Date().timeIntervalSince1970)).json")
+            try? fm.copyItem(at: fileURL, to: backup)
         }
+        let initial = ChatSession()
+        return PersistedMemory(activeSessionID: initial.id, sessions: [initial])
+    }
+
+    private static func finalizeLoaded(_ decoded: inout PersistedMemory) -> PersistedMemory {
 
         // Migrate legacy single-session format if needed
         if decoded.sessions.isEmpty, let legacyEntries = decoded.entries, !legacyEntries.isEmpty {
@@ -213,16 +224,19 @@ enum MemoryStore {
         return decoded
     }
 
-    static func save(_ memory: PersistedMemory) {
-        guard let data = try? JSONEncoder().encode(memory) else { return }
-        try? data.write(to: fileURL, options: .atomic)
-        MemoryFiles.syncSessions(memory.sessions)
+    @discardableResult
+    static func save(_ memory: PersistedMemory) -> Bool {
+        do {
+            AppPaths.ensure(fileURL.deletingLastPathComponent())
+            try JSONEncoder().encode(memory).write(to: fileURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 
-    static func listCharactersFromWTF(logPath: String) -> [CharacterProfile] {
-        let logURL = URL(fileURLWithPath: logPath)
-        let flavorRoot = logURL.deletingLastPathComponent().deletingLastPathComponent()
-        let wtfAccountDir = flavorRoot.appendingPathComponent("WTF/Account", isDirectory: true)
+    static func listCharactersFromWTF(wowRoot: URL) -> [CharacterProfile] {
+        guard let wtfAccountDir = wtfAccountRoot(wowRoot) else { return [] }
         let fm = FileManager.default
 
         guard let accounts = try? fm.contentsOfDirectory(at: wtfAccountDir, includingPropertiesForKeys: nil) else {
@@ -254,17 +268,12 @@ enum MemoryStore {
         return results.sorted { $0.0 > $1.0 }.map { $0.1 }
     }
 
-    static func loadCharacterFromWTF(logPath: String) -> CharacterProfile? {
-        // Derive _forever_ (or flavor) root from logPath: .../Logs/WoWChatLog.txt -> .../WTF
-        let logURL = URL(fileURLWithPath: logPath)
-        let flavorRoot = logURL.deletingLastPathComponent().deletingLastPathComponent()
-        let wtfAccountDir = flavorRoot.appendingPathComponent("WTF/Account", isDirectory: true)
+    static func latestSavedVariablesURL(wowRoot: URL) -> URL? {
+        guard let wtfAccountDir = wtfAccountRoot(wowRoot) else { return nil }
         let fm = FileManager.default
-
         guard let accounts = try? fm.contentsOfDirectory(at: wtfAccountDir, includingPropertiesForKeys: nil) else {
             return nil
         }
-
         var latestFile: URL?
         var latestDate = Date.distantPast
         for account in accounts {
@@ -276,89 +285,114 @@ enum MemoryStore {
                 latestFile = candidate
             }
         }
-
-        if let file = latestFile, let text = try? String(contentsOf: file, encoding: .utf8) {
-            func extractString(_ key: String) -> String? {
-                let pattern = "\\[\"\(key)\"\\]\\s*=\\s*\"([^\"]*)\""
-                guard let regex = try? NSRegularExpression(pattern: pattern),
-                      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                      let range = Range(match.range(at: 1), in: text) else {
-                    return nil
-                }
-                return String(text[range])
-            }
-
-            func extractInt(_ key: String) -> Int? {
-                let pattern = "\\[\"\(key)\"\\]\\s*=\\s*(\\d+)"
-                guard let regex = try? NSRegularExpression(pattern: pattern),
-                      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                      let range = Range(match.range(at: 1), in: text) else {
-                    return nil
-                }
-                return Int(text[range])
-            }
-
-            if let name = extractString("name"), !name.isEmpty {
-                return CharacterProfile(
-                    name: name,
-                    level: extractInt("level") ?? 1,
-                    race: extractString("race") ?? "",
-                    className: extractString("class") ?? "Warrior",
-                    classFile: extractString("classFile") ?? "WARRIOR",
-                    faction: extractString("faction") ?? "",
-                    zone: extractString("zone") ?? "",
-                    quests: extractString("quests")
-                )
-            }
-        }
-
-        return listCharactersFromWTF(logPath: logPath).first
+        return latestFile
     }
 
-    static func loadLastAskFromWTF(logPath: String) -> (time: String, payload: String, quests: String)? {
-        let logURL = URL(fileURLWithPath: logPath)
-        let flavorRoot = logURL.deletingLastPathComponent().deletingLastPathComponent()
-        let wtfAccountDir = flavorRoot.appendingPathComponent("WTF/Account", isDirectory: true)
-        let fm = FileManager.default
-
-        guard let accounts = try? fm.contentsOfDirectory(at: wtfAccountDir, includingPropertiesForKeys: nil) else {
-            return nil
-        }
-
-        var latestFile: URL?
-        var latestDate = Date.distantPast
-        for account in accounts {
-            let candidate = account.appendingPathComponent("SavedVariables/Chromie.lua")
-            if let attrs = try? fm.attributesOfItem(atPath: candidate.path),
-               let modDate = attrs[.modificationDate] as? Date,
-               modDate > latestDate {
-                latestDate = modDate
-                latestFile = candidate
+    private static func extractLuaTable(named name: String, from text: String) -> String? {
+        guard let marker = text.range(of: "[\"\(name)\"]") else { return nil }
+        guard let openBrace = text[marker.upperBound...].firstIndex(of: "{") else { return nil }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var idx = openBrace
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if inString {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+            } else {
+                if ch == "\"" { inString = true }
+                else if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 { return String(text[openBrace...idx]) }
+                }
             }
+            idx = text.index(after: idx)
         }
+        return nil
+    }
 
-        guard let file = latestFile, let text = try? String(contentsOf: file, encoding: .utf8) else {
-            return nil
-        }
-
-        func extractLastAskString(_ key: String) -> String? {
-            guard let askRange = text.range(of: "[\"lastAsk\"]") else { return nil }
-            let sub = String(text[askRange.lowerBound...])
-            let pattern = "\\[\"\(key)\"\\]\\s*=\\s*\"([^\"]*)\""
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: sub, range: NSRange(sub.startIndex..., in: sub)),
-                  let range = Range(match.range(at: 1), in: sub) else {
-                return nil
+    private static func extractLuaString(_ key: String, from tableText: String) -> String? {
+        let needle = "[\"\(key)\"]"
+        var searchStart = tableText.startIndex
+        while let range = tableText.range(of: needle, range: searchStart..<tableText.endIndex) {
+            var idx = range.upperBound
+            while idx < tableText.endIndex && tableText[idx].isWhitespace { idx = tableText.index(after: idx) }
+            guard idx < tableText.endIndex && tableText[idx] == "=" else {
+                searchStart = range.upperBound
+                continue
             }
-            return String(sub[range])
-        }
-
-        guard let time = extractLastAskString("time"), !time.isEmpty,
-              let context = extractLastAskString("context"), !context.isEmpty,
-              let question = extractLastAskString("question"), !question.isEmpty else {
+            idx = tableText.index(after: idx)
+            while idx < tableText.endIndex && tableText[idx].isWhitespace { idx = tableText.index(after: idx) }
+            guard idx < tableText.endIndex && tableText[idx] == "\"" else { return nil }
+            idx = tableText.index(after: idx)
+            var out = ""
+            var escaped = false
+            while idx < tableText.endIndex {
+                let ch = tableText[idx]
+                if escaped {
+                    switch ch {
+                    case "n": out.append("\n")
+                    case "t": out.append("\t")
+                    case "r": out.append("\r")
+                    default: out.append(ch)
+                    }
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    return out
+                } else {
+                    out.append(ch)
+                }
+                idx = tableText.index(after: idx)
+            }
             return nil
         }
-        let quests = extractLastAskString("quests") ?? ""
+        return nil
+    }
+
+    private static func extractLuaInt(_ key: String, from tableText: String) -> Int? {
+        let pattern = "\\[\"\(NSRegularExpression.escapedPattern(for: key))\"\\]\\s*=\\s*(\\d+)"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: tableText, range: NSRange(tableText.startIndex..., in: tableText)),
+              let range = Range(match.range(at: 1), in: tableText) else {
+            return nil
+        }
+        return Int(tableText[range])
+    }
+
+    static func loadCharacterFromWTF(wowRoot: URL) -> CharacterProfile? {
+        if let file = latestSavedVariablesURL(wowRoot: wowRoot),
+           let text = try? String(contentsOf: file, encoding: .utf8),
+           let charTable = extractLuaTable(named: "character", from: text),
+           let name = extractLuaString("name", from: charTable), !name.isEmpty {
+            return CharacterProfile(
+                name: name,
+                level: extractLuaInt("level", from: charTable) ?? 1,
+                race: extractLuaString("race", from: charTable) ?? "",
+                className: extractLuaString("class", from: charTable) ?? "Warrior",
+                classFile: extractLuaString("classFile", from: charTable) ?? "WARRIOR",
+                faction: extractLuaString("faction", from: charTable) ?? "",
+                zone: extractLuaString("zone", from: charTable) ?? "",
+                quests: extractLuaString("quests", from: charTable)
+            )
+        }
+        return listCharactersFromWTF(wowRoot: wowRoot).first
+    }
+
+    static func loadLastAskFromWTF(wowRoot: URL) -> (time: String, payload: String, quests: String)? {
+        guard let file = latestSavedVariablesURL(wowRoot: wowRoot),
+              let text = try? String(contentsOf: file, encoding: .utf8),
+              let askTable = extractLuaTable(named: "lastAsk", from: text),
+              let time = extractLuaString("time", from: askTable), !time.isEmpty,
+              let context = extractLuaString("context", from: askTable), !context.isEmpty,
+              let question = extractLuaString("question", from: askTable), !question.isEmpty else {
+            return nil
+        }
+        let quests = extractLuaString("quests", from: askTable) ?? ""
         let cleanContext = context.replacingOccurrences(of: "[ChromieAsk] ", with: "")
         let payload = quests.isEmpty
             ? "\(cleanContext) :: Q: \(question)"

@@ -2,10 +2,6 @@ local ADDON_NAME, ns = ...
 ns.name = ADDON_NAME
 ns.modules = {}
 
-ns.DEFAULTS = {
-    chatLog = true,
-}
-
 -- Output tab. Created on demand; never steals player chat / loot / etc.
 function ns.GetChromieChatFrame(createIfMissing)
     for i = 1, NUM_CHAT_WINDOWS or 10 do
@@ -39,11 +35,6 @@ local function InitDB()
     if type(ChromieDB) ~= "table" then
         ChromieDB = {}
     end
-    for k, v in pairs(ns.DEFAULTS) do
-        if ChromieDB[k] == nil then
-            ChromieDB[k] = v
-        end
-    end
 end
 
 -- /chromie: quick health check for the app <-> addon bridge.
@@ -59,7 +50,7 @@ SlashCmdList["CHROMIE"] = function(msg)
     if tab == DEFAULT_CHAT_FRAME then tabName = "missing (falling back to default frame)" end
     ns.Print("Addon v0.1.33 | tab: " .. tabName)
     ns.Print("SavedVariables: WTF/Account/<account>/SavedVariables/Chromie.lua")
-    ns.Print("Chat log: " .. (LoggingChat and LoggingChat() and "enabled" or "disabled"))
+    ns.Print("Live questions: enable Screen Recording for Chromie on macOS.")
     local ask = ChromieDB and ChromieDB.lastAsk
     if ask and ask.time then
         ns.Print("Last ask: " .. ask.time .. " — " .. tostring(ask.question):sub(1, 60))

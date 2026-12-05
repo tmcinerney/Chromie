@@ -2,7 +2,16 @@ import Foundation
 
 struct WoWClient: Identifiable, Hashable {
     let id: String   // client root path
-    let name: String // flavor folder name, e.g. _forever_
+    var name: String {
+        switch root.lastPathComponent {
+        case "_forever_": return "WoW Forever"
+        case "_classic_era_": return "WoW Classic Era"
+        case "_classic_": return "WoW Classic"
+        case "_retail_": return "World of Warcraft"
+        case "_anniversary_": return "WoW Anniversary"
+        default: return root.lastPathComponent
+        }
+    }
     let root: URL
 
     var addonsURL: URL { root.appendingPathComponent("Interface/AddOns", isDirectory: true) }
@@ -34,6 +43,23 @@ enum AddonInstaller {
         return nil
     }
 
+    static func preferredRoot(defaults: UserDefaults) -> URL {
+        if let path = defaults.string(forKey: "wowRootPath"), !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        if let path = defaults.string(forKey: "logPath"), !path.isEmpty {
+            let logs = URL(fileURLWithPath: path).deletingLastPathComponent()
+            if logs.lastPathComponent.caseInsensitiveCompare("Logs") == .orderedSame {
+                let root = logs.deletingLastPathComponent()
+                if FileManager.default.fileExists(atPath: root.appendingPathComponent("WTF").path) {
+                    return root
+                }
+            }
+        }
+        return detectedClients().first?.root
+            ?? URL(fileURLWithPath: "/Applications/World of Warcraft/_forever_", isDirectory: true)
+    }
+
     static func detectedClients() -> [WoWClient] {
         let fm = FileManager.default
         let bases = [
@@ -53,7 +79,7 @@ enum AddonInstaller {
                 guard fm.fileExists(atPath: addons.path, isDirectory: &isDir), isDir.boolValue else { continue }
                 guard !seen.contains(root.path) else { continue }
                 seen.insert(root.path)
-                clients.append(WoWClient(id: root.path, name: flavor, root: root))
+                clients.append(WoWClient(id: root.path, root: root))
             }
         }
         return clients
@@ -66,10 +92,22 @@ enum AddonInstaller {
         try fm.createDirectory(at: client.addonsURL, withIntermediateDirectories: true)
 
         let dest = client.addonURL
-        let exists = fm.fileExists(atPath: dest.path)
-            || (try? fm.destinationOfSymbolicLink(atPath: dest.path)) != nil
-        if exists { try fm.removeItem(at: dest) }
-        try fm.copyItem(at: source, to: dest)
+        let isSymlink = (try? fm.destinationOfSymbolicLink(atPath: dest.path)) != nil
+        if isSymlink {
+            try fm.removeItem(at: dest)
+            try fm.copyItem(at: source, to: dest)
+        } else if fm.fileExists(atPath: dest.path) {
+            let staged = client.addonsURL.appendingPathComponent(".\(addonName).staging-\(UUID().uuidString)", isDirectory: true)
+            try fm.copyItem(at: source, to: staged)
+            do {
+                _ = try fm.replaceItemAt(dest, withItemAt: staged)
+            } catch {
+                try? fm.removeItem(at: staged)
+                throw error
+            }
+        } else {
+            try fm.copyItem(at: source, to: dest)
+        }
         return version(inAddon: dest) ?? "unknown"
     }
 
@@ -77,8 +115,11 @@ enum AddonInstaller {
     static func remove(_ client: WoWClient, deleteSavedVariables: Bool) throws -> Bool {
         let fm = FileManager.default
         var removed = false
-        if fm.fileExists(atPath: client.addonURL.path) {
-            try fm.removeItem(at: client.addonURL)
+        let dest = client.addonURL
+        let addonExists = fm.fileExists(atPath: dest.path)
+            || (try? fm.destinationOfSymbolicLink(atPath: dest.path)) != nil
+        if addonExists {
+            try fm.removeItem(at: dest)
             removed = true
         }
         if deleteSavedVariables {
@@ -87,7 +128,7 @@ enum AddonInstaller {
                 for name in ["\(addonName).lua", "\(addonName).lua.bak"] {
                     let file = saved.appendingPathComponent(name)
                     if fm.fileExists(atPath: file.path) {
-                        try? fm.removeItem(at: file)
+                        try fm.removeItem(at: file)
                         removed = true
                     }
                 }
@@ -96,33 +137,39 @@ enum AddonInstaller {
         return removed
     }
 
-    /// Adds `Chromie: enabled` to every character's AddOns.txt (no duplicates).
+    /// Ensures `Chromie: enabled` in every character's AddOns.txt (replacing disabled entries).
     static func enableForAllCharacters(_ client: WoWClient) throws -> Int {
         let fm = FileManager.default
-        var touched = 0
-        for file in addOnsFiles(client) {
-            var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-            guard !text.split(separator: "\n").contains(where: { $0.hasPrefix("\(addonName):") }) else { continue }
-            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-            text += "\(addonName): enabled\n"
-            try? text.write(to: file, atomically: true, encoding: .utf8)
-            touched += 1
+        let files = addOnsFiles(client)
+        for file in files {
+            let text = fm.fileExists(atPath: file.path) ? try String(contentsOf: file, encoding: .utf8) : ""
+            var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if let idx = lines.firstIndex(where: { $0.hasPrefix("\(addonName):") }) {
+                if lines[idx] != "\(addonName): enabled" {
+                    lines[idx] = "\(addonName): enabled"
+                    try lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+                }
+            } else {
+                var updated = text
+                if !updated.isEmpty && !updated.hasSuffix("\n") { updated += "\n" }
+                updated += "\(addonName): enabled\n"
+                try updated.write(to: file, atomically: true, encoding: .utf8)
+            }
         }
-        return touched
+        return files.count
     }
 
     /// Sets `Chromie: disabled` for every character (game stays functional).
     static func disableForAllCharacters(_ client: WoWClient) throws -> Int {
         var touched = 0
         for file in addOnsFiles(client) {
-            guard var text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             let updated = lines.map { line -> String in
                 line.hasPrefix("\(addonName):") ? "\(addonName): disabled" : line
             }.joined(separator: "\n")
             if updated != text {
-                text = updated
-                try? text.write(to: file, atomically: true, encoding: .utf8)
+                try updated.write(to: file, atomically: true, encoding: .utf8)
                 touched += 1
             }
         }

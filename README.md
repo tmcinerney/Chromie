@@ -21,15 +21,15 @@ Built for **World of Warcraft: Forever (1.60.1, `_forever_`)**, and works with o
 
 ## What it does
 
-- **Ask from the game** — type in the Chromie tab, `/ask <question>`, `/next`, `/dun`, or use the ⌘⇧M mic hotkey.
+- **Ask from the game** — type in the Chromie tab, `/ask <question>`, `/next`, `/dun`, or use your voice hotkey (`⌘⇧M` dictation or `⌘⇧G` two-way Live Conversation).
 - **Answers with context** — character, class, race, faction, zone/subzone, coordinates, target rarity, and a trimmed quest log.
 - **Clickable waypoints** — coordinates render as inline pills; clicking copies `/way X Y`.
-- **Voice in and out** — local speech-to-text (Parakeet via FluidAudio, whisper.cpp, or Apple Speech) and text-to-speech (macOS voices, Gemini, Gemini Live, OpenAI-compatible, or a realtime gateway such as Bifrost).
-- **Any model** — Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible endpoint (LM Studio, llama.cpp, vLLM, Bifrost).
-- **Local tools** — `wow_lookup_quest`, `wow_lookup_npc`, `wow_lookup_item`, `wow_get_quest_log`, backed by your installed QuestieDB and SavedVariables.
-- **Overlay ergonomics** — collapse to a title bar, click-through lock, minimal in-game HUD that no longer reflows, font scaling, opacity, hide-when-WoW-isn't-focused with pin/settings overrides.
+- **Voice in, out, & live** — dictate with macOS (`SpeechAnalyzer`), cached local Parakeet, downloaded Whisper models, or cloud endpoints; read replies aloud (conversational rewrite or verbatim); or start a real-time two-way **Live Conversation**.
+- **Any model** — OpenAI, Gemini, Anthropic, Ollama, LM Studio, or any OpenAI-compatible gateway (`Fetch` pulls available models from `/models`—no hardcoded stale defaults).
+- **Local tools** — `wow_lookup_quest`, `wow_lookup_npc`, `wow_lookup_item`, `wow_get_quest_log`, `memory_search`, backed by your installed QuestieDB, SavedVariables, and Markdown memory.
+- **Custom slash commands** — trigger built-in commands (`/next`, `/dun`, `/new`, `/rename`, `/compact`, `/snap`, `/style`, `/clear`, `/help`) or define your own in **Persona → Slash Commands**.
+- **Overlay ergonomics** — collapse to a title bar, click-through lock, borderless minimal in-game HUD, font scaling, opacity, hide-when-WoW-isn't-focused, customizable shortcuts, and Toggle or Push-to-Talk dictation.
 - **In-app Add-ons tab** — detects WoW installs, installs/updates the bundled Chromie addon, enables it per character, and removes it (optionally with SavedVariables).
-
 ## Install
 
 ```bash
@@ -38,16 +38,16 @@ brew install --cask tmcinerney/tap/chromie
 
 Or download the DMG from [Releases](https://github.com/tmcinerney/Chromie/releases/latest) and drag Chromie into Applications. Builds are Developer ID signed, hardened-runtime, notarized and stapled.
 
-Then open **Settings → WoW** and grant:
+Open **Settings → Access**:
 
-- **Screen Recording** — drag the Chromie icon into the System Settings list (macOS will not add a denied app automatically).
-- **Microphone** and **Speech Recognition** — needed only for voice input.
+- **Screen Recording** lets Chromie receive live in-game questions and take snapshots. If Chromie is missing from System Settings, drag in the app icon from the permission row.
+- **Microphone** is needed for dictation. **Speech Recognition** is needed only with the macOS dictation option.
 
 Restart Chromie after changing Screen Recording.
 
 ## Addon
 
-Settings → **WoW → Add-ons** detects `_forever_`, `_classic_era_`, `_classic_`, `_retail_`, and `_anniversary_` installs, copies the bundled addon, and writes `Chromie: enabled` into each character's `AddOns.txt`.
+Settings → **WoW → Add-ons** detects WoW Forever, Classic Era, Classic, Retail, and Anniversary installs, copies the bundled add-on, and enables it per character.
 
 Manual install: unzip `Chromie-addon-<version>.zip` into `World of Warcraft/<client>/Interface/AddOns/Chromie`, enable it at Character Select, and log in. The addon creates the **Chromie** chat tab and stores `ChromieDB` in `SavedVariables/Chromie.lua`.
 
@@ -59,19 +59,36 @@ Manual install: unzip `Chromie-addon-<version>.zip` into `World of Warcraft/<cli
 | In game | `/ask why is my DPS low at level 20?`, `/next`, `/dun` |
 | Waypoints | `/way [Zone] <x> <y> [note]`, `/way clear` |
 | Diagnostics | `/chromie` (tab/SavedVariables/last ask), `/chromie test` |
-| Overlay | ⌘⇧B show/hide, ⌘⇧M voice input, ⌘⇧L click-through, minus to collapse |
+| Overlay shortcuts | `⌘⇧B` show/hide, `⌘⇧M` dictate (Toggle or Push-to-Talk), `⌘⇧G` Live Call, `⌘⇧L` click-through (all customizable in Settings) |
+
+### Overlay Slash Commands
+
+| Command | Action |
+|---|---|
+| `/next` | Ask where to quest or grind next based on your character, zone, and quests |
+| `/dun` | List level-appropriate dungeons and where to pick up their quests |
+| `/snap` | Capture a WoW window or region screenshot |
+| `/new` | Start a new chat session |
+| `/rename <title>` | Rename the current chat |
+| `/compact` | Condense older chat history into the session summary |
+| `/style <mode>` | Switch response length (`brief`, `normal`, `detailed`) |
+| `/clear` | Clear the current chat |
+| `/help` | Show all built-in and custom commands |
+
+Define your own slash commands (with optional `{{args}}` substitution) in **Settings → Persona → Slash Commands**.
 
 ## Providers
 
 | Layer | Options |
 |---|---|
-| Chat | Anthropic, OpenAI, Gemini, Ollama, Custom (OpenAI-compatible) |
-| TTS | macOS System, OpenAI, Gemini (HTTP), Gemini Live (direct WebSocket), Realtime gateway, Custom |
-| STT | Apple Speech (on-device), **Parakeet** (local, FluidAudio), **Local Whisper** (whisper.cpp), Gemini (direct), OpenAI/Custom transcription |
+| Chat | OpenAI, Gemini, Anthropic, Ollama, LM Studio, Custom (OpenAI-compatible) |
+| Read Aloud | macOS, OpenAI-Compatible, Gemini Speech, Realtime WebSocket |
+| Live Conversation | Two-way voice call over Bifrost/OpenAI Realtime or direct Gemini Live (all-in-one while active) |
+| Dictation | macOS (`SpeechAnalyzer`), Local (Parakeet — detect-only + optional download), Local (Whisper — auto-discovered or downloaded), OpenAI-Compatible, Gemini |
 
-Local STT notes: Parakeet downloads its CoreML model into FluidAudio's cache (`~/Library/Application Support/FluidAudio/Models`); whisper.cpp needs `brew install whisper-cpp` and a ggml model under `~/Library/Application Support/Chromie/Models`. Gateway note: Bifrost's `/v1/realtime` proxies Gemini Live for speech output, but it has **no one-shot transcription** endpoint — use a local engine or a direct Gemini key for STT.
+Each section keeps its own explicit URL, API key (stored in the macOS login keychain), and model list (`Fetch` queries `/models` or `/api/tags`). There is no Chromie server.
 
-API keys live in the macOS login keychain. Questions and context go only to the provider you configure; there is no Chromie server.
+Set **Spoken delivery** in **Persona**, switch Read Aloud **Delivery** between **Conversational** and **Verbatim**, and inspect read-aloud logs from **About Chromie → Speech Diagnostics**.
 
 ## Memory
 
@@ -81,10 +98,11 @@ Chromie keeps a plain-Markdown memory next to its JSON session log (`~/Library/A
 USER.md        preferences and tone (capped ~1.4k chars, injected every session)
 MEMORY.md      durable facts, addon quirks, decisions (capped ~2.2k chars)
 notes/         daily notes, appended as things are learned
-sessions/      one Markdown transcript per chat
 ```
 
-`USER.md` + `MEMORY.md` are injected at session start; older material is reached with the `memory_search` tool, which greps all of the above plus session transcripts. The model can write with `memory_write` (`add` / `patch` / `remove`). Everything is editable in your editor — open Settings → WoW → *Open memory folder*.
+Open **Settings → Memory** to search chats locally or open the memory folder. Chat history lives in the local JSON store, not in duplicate Markdown transcripts. Clearing or deleting a chat removes it from search; approved memories are separate.
+
+**Review Memory** sends only the chosen recent text excerpts and curated memory to your configured chat provider after confirmation. It proposes additions, merges, and retirements. Review output is neither a chat nor a new memory until you approve a proposal.
 
 ## Development
 

@@ -1,5 +1,6 @@
+import AVFoundation
+import Carbon
 import SwiftUI
-
 struct InfoHelpBadge: View {
     let id: String
     let text: String
@@ -29,13 +30,29 @@ struct InfoHelpBadge: View {
     }
 }
 
-struct SettingsSection<Content: View>: View {
+struct SettingsSection<Content: View, Trailing: View>: View {
     let title: String
     var helpID: String? = nil
     var helpText: String? = nil
     var helpState: CompanionState? = nil
-    var trailing: AnyView? = nil
+    @ViewBuilder var trailing: () -> Trailing
     @ViewBuilder let content: () -> Content
+
+    init(
+        title: String,
+        helpID: String? = nil,
+        helpText: String? = nil,
+        helpState: CompanionState? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.helpID = helpID
+        self.helpText = helpText
+        self.helpState = helpState
+        self.trailing = trailing
+        self.content = content
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -48,7 +65,7 @@ struct SettingsSection<Content: View>: View {
                     InfoHelpBadge(id: helpID, text: helpText, state: helpState)
                 }
                 Spacer()
-                if let trailing { trailing }
+                trailing()
             }
             content()
         }
@@ -63,12 +80,240 @@ struct SettingsSection<Content: View>: View {
     }
 }
 
+extension SettingsSection where Trailing == EmptyView {
+    init(
+        title: String,
+        helpID: String? = nil,
+        helpText: String? = nil,
+        helpState: CompanionState? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title: title,
+            helpID: helpID,
+            helpText: helpText,
+            helpState: helpState,
+            trailing: { EmptyView() },
+            content: content
+        )
+    }
+}
+
+private struct PermissionRow<Extra: View>: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    let status: String
+    let isGranted: Bool
+    let buttonTitle: String
+    let action: () -> Void
+    @ViewBuilder let extra: () -> Extra
+
+    init(
+        icon: String,
+        title: String,
+        subtitle: String,
+        status: String,
+        isGranted: Bool,
+        buttonTitle: String,
+        action: @escaping () -> Void,
+        @ViewBuilder extra: @escaping () -> Extra = { EmptyView() }
+    ) {
+        self.icon = icon
+        self.title = title
+        self.subtitle = subtitle
+        self.status = status
+        self.isGranted = isGranted
+        self.buttonTitle = buttonTitle
+        self.action = action
+        self.extra = extra
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 16))
+                .foregroundColor(.secondary)
+                .frame(width: 28, height: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.5))
+                Text(status)
+                    .font(.caption2)
+                    .foregroundColor(isGranted ? .green : .orange)
+                extra()
+            }
+            Spacer()
+            Button(buttonTitle, action: action)
+                .buttonStyle(ChromeSecondaryButtonStyle())
+        }
+    }
+}
+
+private struct ModelInputRow: View {
+    let title: String
+    let placeholder: String
+    @Binding var model: String
+    let discovered: [String]
+    let isFetching: Bool
+    let note: String?
+    let onFetch: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if !discovered.isEmpty {
+                    Menu("Pick (\(discovered.count))") {
+                        ForEach(discovered, id: \.self) { id in
+                            Button {
+                                model = id
+                            } label: {
+                                if model == id {
+                                    Label(id, systemImage: "checkmark")
+                                } else {
+                                    Text(id)
+                                }
+                            }
+                        }
+                    }
+                    .font(.caption2)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                Button {
+                    onFetch()
+                } label: {
+                    if isFetching {
+                        ProgressView().scaleEffect(0.45)
+                    } else {
+                        Text("Fetch")
+                    }
+                }
+                .font(.caption2)
+                .buttonStyle(.plain)
+                .foregroundColor(Chrome.gold)
+                .disabled(isFetching)
+            }
+            TextField(placeholder, text: $model)
+                .textFieldStyle(.roundedBorder)
+            if let note, !note.isEmpty {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundColor(note.hasPrefix("Found ") ? .white.opacity(0.5) : .orange)
+                    .lineLimit(2)
+            }
+        }
+    }
+}
+
+private struct URLPresetRow: View {
+    let title: String
+    let placeholder: String
+    @Binding var url: String
+    let presets: [(label: String, url: String)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                ForEach(presets, id: \.label) { preset in
+                    Button(preset.label) {
+                        url = preset.url
+                    }
+                    .font(.caption2)
+                    .buttonStyle(.plain)
+                    .foregroundColor(url == preset.url ? .white : Chrome.gold)
+                }
+            }
+            TextField(placeholder, text: $url)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+}
+
+private struct ShortcutRecorderRow: View {
+    let title: String
+    @Binding var shortcut: HotkeyShortcut
+    @ObservedObject var state: CompanionState
+    @ViewState private var isRecording = false
+    @ViewState private var monitor: Any? = nil
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.callout)
+            Spacer()
+            Button {
+                if isRecording {
+                    stopRecording()
+                } else {
+                    startRecording()
+                }
+            } label: {
+                Text(isRecording ? "Press keys…" : shortcut.displayString)
+                    .font(.caption.monospaced().weight(.medium))
+                    .foregroundColor(isRecording ? Chrome.gold : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(isRecording ? Chrome.gold.opacity(0.18) : Color.white.opacity(0.10))
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .help("Click, then press a new shortcut (Esc to cancel)")
+        }
+        .onDisappear {
+            if isRecording { stopRecording() }
+        }
+    }
+
+    private func startRecording() {
+        isRecording = true
+        state.unregisterHotkeys()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == UInt16(kVK_Escape) {
+                stopRecording()
+                return nil
+            }
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            guard !flags.isEmpty else { return nil }
+            var carbonMods: UInt32 = 0
+            if flags.contains(.command) { carbonMods |= UInt32(cmdKey) }
+            if flags.contains(.shift) { carbonMods |= UInt32(shiftKey) }
+            if flags.contains(.option) { carbonMods |= UInt32(optionKey) }
+            if flags.contains(.control) { carbonMods |= UInt32(controlKey) }
+            shortcut = HotkeyShortcut(keyCode: UInt32(event.keyCode), modifiers: carbonMods)
+            stopRecording()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        isRecording = false
+        state.registerHotkeys()
+    }
+}
+
 enum SettingsTab: String, CaseIterable, Identifiable {
     case persona = "Persona"
     case ai = "AI"
     case voice = "Voice"
     case hud = "HUD"
     case wow = "WoW"
+    case permissions = "Access"
+    case memory = "Memory"
 
     var id: String { rawValue }
 
@@ -79,12 +324,21 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .voice: return "waveform"
         case .hud: return "macwindow"
         case .wow: return "gamecontroller"
+        case .permissions: return "lock.shield"
+        case .memory: return "books.vertical"
         }
     }
 }
 
 struct SettingsView: View {
     @ObservedObject var state: CompanionState
+    @ViewState private var cachedInputDevice: String? = nil
+    @ViewState private var cachedSystemVoices: [AVSpeechSynthesisVoice] = []
+    @ViewState private var cachedBundledVersion: String? = nil
+    @ViewState private var promptNotice: String? = nil
+    @ViewState private var showLiveVoices: Bool = false
+    @ViewState private var newCommandName: String = ""
+    @ViewState private var newCommandPrompt: String = ""
 
     private func openPrivacyPane(_ anchor: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
@@ -96,14 +350,22 @@ struct SettingsView: View {
         Menu {
             ForEach(state.wowClients) { client in
                 Button("Enable \(client.name) for all characters") {
-                    _ = try? AddonInstaller.enableForAllCharacters(client)
-                    state.addonNotice = "Enabled Chromie for \(client.name) characters."
+                    do {
+                        let count = try AddonInstaller.enableForAllCharacters(client)
+                        state.addonNotice = "Enabled Chromie for \(count) \(client.name) character(s)."
+                    } catch {
+                        state.addonNotice = "Enable failed: \(error.localizedDescription)"
+                    }
                 }
             }
             ForEach(state.wowClients) { client in
                 Button("Disable \(client.name) for all characters") {
-                    _ = try? AddonInstaller.disableForAllCharacters(client)
-                    state.addonNotice = "Disabled Chromie for \(client.name) characters."
+                    do {
+                        let count = try AddonInstaller.disableForAllCharacters(client)
+                        state.addonNotice = "Disabled Chromie for \(count) \(client.name) character(s)."
+                    } catch {
+                        state.addonNotice = "Disable failed: \(error.localizedDescription)"
+                    }
                 }
             }
             Divider()
@@ -130,43 +392,30 @@ struct SettingsView: View {
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("Add-on actions")
     }
 
-    private var accentSupportNote: String {
-        switch state.config.ttsProvider {
-        case .system:
-            return state.config.ttsVoice.isEmpty
-                ? "Accent picks a matching macOS voice."
-                : "An explicit macOS voice is selected, so it wins over the accent. Clear the voice to let accent choose."
-        case .gemini:
-            return "Accent is sent as the Gemini speech language code."
-        case .geminiLive:
-            return "Accent is sent as the Gemini Live speech language code."
-        case .realtime:
-            return "Accent is best-effort: gateways may ignore it. For exact locale delivery use Gemini Live (direct)."
-        case .openai, .custom:
-            return "OpenAI-compatible speech has no accent parameter; pick a voice with the delivery you want."
-        }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(SettingsTab.allCases) { tab in
                     let active = state.settingsTab == tab
                     Button {
                         state.settingsTab = tab
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Image(systemName: tab.icon)
-                                .font(.system(size: Chrome.smallIconSize, weight: .medium))
-                                .frame(width: 14)
+                                .font(.system(size: 10, weight: .medium))
                             Text(tab.rawValue)
-                                .font(.caption.weight(active ? .semibold : .regular))
+                                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundColor(active ? Chrome.gold : .white.opacity(0.65))
+                        .padding(.horizontal, 4)
                         .frame(maxWidth: .infinity)
                         .frame(height: 24)
                         .background(active ? Chrome.gold.opacity(0.16) : Color.white.opacity(0.04))
@@ -183,8 +432,53 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if state.settingsTab == .persona {
-                        SettingsSection(title: "Companion & Style") {
+                    switch state.settingsTab {
+                    case .persona: personaTab
+                    case .memory: MemoryReviewView(state: state)
+                    case .ai: aiTab
+                    case .voice: voiceTab
+                    case .hud: hudTab
+                    case .wow: wowTab
+                    case .permissions: accessTab
+                    }
+                }
+                .background(SlimScrollbars())
+                .padding(12)
+                .controlSize(.small)
+                .tint(Chrome.gold)
+            }
+            .onAppear {
+                cachedInputDevice = SpeechInput.defaultInputDeviceName()
+                cachedSystemVoices = SystemTTSEngine.availableEnglishVoices()
+                cachedBundledVersion = AddonInstaller.bundledVersion()
+                state.refreshLocalSpeechModels()
+            }
+            .confirmationDialog(
+                "Remove Chromie addon?",
+                isPresented: Binding(
+                    get: { state.pendingAddonRemoval != nil },
+                    set: { if !$0 { state.pendingAddonRemoval = nil } }
+                ),
+                presenting: state.pendingAddonRemoval
+            ) { client in
+                Button("Remove addon", role: .destructive) {
+                    state.removeAddon(client, deleteSavedVariables: false)
+                    state.pendingAddonRemoval = nil
+                }
+                Button("Remove addon + SavedVariables", role: .destructive) {
+                    state.removeAddon(client, deleteSavedVariables: true)
+                    state.pendingAddonRemoval = nil
+                }
+                Button("Cancel", role: .cancel) { state.pendingAddonRemoval = nil }
+            } message: { client in
+                Text("Removes AddOns/Chromie from \(client.name). SavedVariables hold Chromie's in-game context (last ask, character snapshot).")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var personaTab: some View {
+        SettingsSection(title: "Companion & Style") {
                     HStack {
                         Text("Persona Name")
                             .font(.callout)
@@ -302,48 +596,184 @@ struct SettingsView: View {
                         .controlSize(.small)
 
                         Button("Reset .md Defaults") {
-                            PromptStore.resetDefaults()
-                            state.objectWillChange.send()
+                            do {
+                                try PromptStore.resetDefaults()
+                                promptNotice = nil
+                                state.objectWillChange.send()
+                            } catch {
+                                promptNotice = "Reset failed: \(error.localizedDescription)"
+                            }
                         }
                         .buttonStyle(ChromeSecondaryButtonStyle())
                         .controlSize(.small)
                     }
-                }
+                    if let promptNotice {
+                        Text(promptNotice)
+                            .font(.caption2)
+                            .foregroundColor(.orange)
                     }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Text("Spoken delivery")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            InfoHelpBadge(
+                                id: "spokenDelivery",
+                                text: "Describes how Chromie should sound when speaking aloud (used by conversational rewrites, Read Aloud, and Live Conversation).",
+                                state: state
+                            )
+                        }
+                        TextField("Optional, e.g. calm and dryly amused", text: $state.config.ttsStyle, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.caption)
+                            .lineLimit(2...5)
+                            .padding(7)
+                            .background(Color.black.opacity(0.25))
+                            .cornerRadius(6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                            )
+                    }
+        }
 
-                    if state.settingsTab == .ai {
-                        SettingsSection(title: "Chat Inference") {
+        SettingsSection(
+            title: "Slash Commands",
+            helpID: "slashCommands",
+            helpText: "Type / in the overlay (or /ask in WoW) to trigger built-in or custom prompts. Use {{args}} to insert trailing text.",
+            helpState: state
+        ) {
+            Text("Built-in: /next, /dun, /new, /rename, /compact, /snap, /style, /clear, /help")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(state.config.customCommands) { item in
+                HStack(alignment: .top, spacing: 6) {
+                    Text(item.normalizedCommand)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundColor(Chrome.gold)
+                    Text(item.prompt)
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.75))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        state.config.customCommands.removeAll { $0.id == item.id }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove \(item.normalizedCommand)")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    TextField("/command", text: $newCommandName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                    TextField("Prompt (optional {{args}})", text: $newCommandPrompt)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add") {
+                        let draft = CustomSlashCommand(command: newCommandName, prompt: newCommandPrompt)
+                        let cmd = draft.normalizedCommand
+                        let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cmd.isEmpty, !prompt.isEmpty else { return }
+                        state.config.customCommands.removeAll { $0.normalizedCommand == cmd }
+                        state.config.customCommands.append(CustomSlashCommand(command: cmd, prompt: prompt))
+                        newCommandName = ""
+                        newCommandPrompt = ""
+                    }
+                    .buttonStyle(ChromeSecondaryButtonStyle())
+                    .disabled(
+                        CustomSlashCommand(command: newCommandName, prompt: newCommandPrompt).normalizedCommand.isEmpty
+                            || newCommandPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var aiTab: some View {
+        SettingsSection(title: "Chat Inference") {
                     HStack {
                         Text("Provider")
                             .font(.callout)
                         Spacer()
                         Picker("Provider", selection: $state.config.provider) {
                             ForEach(LLMProvider.allCases) { provider in
-                                Text(provider == .custom ? "Custom (OpenAI-Compatible)" : provider.rawValue)
-                                    .tag(provider)
+                                Text(provider.label).tag(provider)
                             }
                         }
                         .labelsHidden()
                         .frame(width: Chrome.pickerWidth, alignment: .trailing)
+                        .onChange(of: state.config.provider) { _, newProvider in
+                            state.discoveredChatModels = []
+                            state.chatModelsNote = nil
+                            state.connectionTestResult = nil
+                            if newProvider == .ollama || newProvider == .lmStudio {
+                                state.fetchChatModels()
+                            }
+                        }
                     }
 
-                    if state.config.provider == .ollama {
+                    if !state.config.provider.isAnthropic {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Ollama Host")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
-                            TextField("http://localhost:11434", text: $state.config.ollamaHost)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                    } else {
-                        if state.config.provider == .custom {
-                            VStack(alignment: .leading, spacing: 4) {
+                            HStack {
                                 Text("Base URL")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(.secondary)
-                                TextField("https://bifrost.example.com/v1", text: $state.config.customBaseURL)
-                                    .textFieldStyle(.roundedBorder)
+                                Spacer()
+                                let preset = state.config.provider.presetBaseURL
+                                if !preset.isEmpty && state.config.baseURL != preset {
+                                    Button("Reset") { state.config.baseURL = "" }
+                                        .font(.caption2)
+                                        .buttonStyle(.plain)
+                                        .foregroundColor(Chrome.gold)
+                                }
                             }
+                            TextField(
+                                state.config.provider.presetBaseURL.isEmpty ? "https://your-gateway.example.com/v1" : state.config.provider.presetBaseURL,
+                                text: $state.config.baseURL
+                            )
+                            .textFieldStyle(.roundedBorder)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(state.config.provider.requiresAPIKey ? "API Key" : "API Key (optional)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        SecureField("Paste API key...", text: $state.config.apiKey)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    ModelInputRow(
+                        title: "Model",
+                        placeholder: "Enter model ID or click Fetch",
+                        model: $state.config.model,
+                        discovered: state.discoveredChatModels,
+                        isFetching: state.isFetchingChatModels,
+                        note: state.chatModelsNote,
+                        onFetch: { state.fetchChatModels() }
+                    )
+
+                    HStack(spacing: 6) {
+                        Toggle("Stream responses", isOn: $state.config.useStreaming)
+                            .font(.callout)
+                        InfoHelpBadge(
+                            id: "streamResponses",
+                            text: "Shows words as they arrive via SSE. Turn off if a custom proxy doesn't support streaming.",
+                            state: state
+                        )
+                    }
+
+                    if state.config.provider == .custom {
+                        DisclosureGroup("Advanced") {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 4) {
                                     Text("Tool Bridge")
@@ -363,33 +793,8 @@ struct SettingsView: View {
                                 .labelsHidden()
                                 .pickerStyle(.menu)
                             }
+                            .padding(.top, 4)
                         }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(state.config.provider == .custom ? "API Key (optional)" : "\(state.config.provider.rawValue) API Key")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
-                            SecureField("Paste API key...", text: $state.config.apiKey)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Model (blank = \(state.config.provider.defaultModel))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
-                        TextField(state.config.provider.defaultModel, text: $state.config.model)
-                            .textFieldStyle(.roundedBorder)
-                    }
-
-                    HStack(spacing: 6) {
-                        Toggle("Stream responses", isOn: $state.config.useStreaming)
-                            .font(.callout)
-                        InfoHelpBadge(
-                            id: "streamResponses",
-                            text: "Shows words as they arrive via SSE. Turn off if a custom proxy doesn't support streaming.",
-                            state: state
-                        )
                     }
 
                     HStack(spacing: 8) {
@@ -427,18 +832,19 @@ struct SettingsView: View {
                             .foregroundColor(state.connectionTestSuccess ? .green : .red)
                             .textSelection(.enabled)
                     }
-                }
-                    }
+        }
+    }
 
-                    if state.settingsTab == .voice {
-                        SettingsSection(title: "Voice / TTS") {
+    @ViewBuilder
+    private var voiceTab: some View {
+        SettingsSection(title: "Read Aloud") {
                     HStack {
                         HStack(spacing: 4) {
                             Text("Provider")
                                 .font(.callout)
                             InfoHelpBadge(
                                 id: "ttsProvider",
-                                text: "macOS System is free and offline. Custom (OpenAI-Compatible) hits /audio/speech on Bifrost (including Gemini TTS models) or Kokoro/Piper.",
+                                text: state.config.ttsProvider.help,
                                 state: state
                             )
                         }
@@ -449,13 +855,16 @@ struct SettingsView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: Chrome.pickerWidth, alignment: .trailing)
+                        .onChange(of: state.config.ttsProvider) { _, newProvider in
+                            state.discoveredTTSModels = []
+                            state.ttsModelsNote = nil
+                            state.voiceTestResult = nil
+                            state.availableTTSVoices = (newProvider == .openaiCompatible && state.config.ttsBaseURL.contains("api.openai.com"))
+                                ? TTSVoiceCatalog.openAIVoices
+                                : TTSVoiceCatalog.classicGeminiVoices
+                            state.ttsVoiceCatalogNote = nil
+                        }
                     }
-
-                    Text(state.config.ttsProvider.help)
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.55))
-                        .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 6) {
                         Toggle("Auto-speak new replies", isOn: $state.config.ttsAutoSpeak)
@@ -467,62 +876,92 @@ struct SettingsView: View {
                         )
                     }
 
+                    HStack {
+                        HStack(spacing: 4) {
+                            Text("Delivery")
+                                .font(.callout)
+                            InfoHelpBadge(
+                                id: "ttsConversational",
+                                text: "Conversational rewrites replies into 2–4 natural spoken sentences using your AI model. Verbatim reads the reply word-for-word.",
+                                state: state
+                            )
+                        }
+                        Spacer()
+                        Picker("Delivery", selection: $state.config.ttsConversational) {
+                            Text("Conversational").tag(true)
+                            Text("Verbatim").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: Chrome.pickerWidth, alignment: .trailing)
+                    }
                     if state.config.ttsProvider == .system {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("macOS Voice (auto-prefers Premium/Enhanced)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
-                            Picker("", selection: $state.config.ttsVoice) {
-                                Text("Auto (Best Available)").tag("")
-                                ForEach(SystemTTSEngine.availableEnglishVoices(), id: \.identifier) { v in
+                        HStack {
+                            Text("Voice")
+                                .font(.callout)
+                            Spacer()
+                            Picker("Voice", selection: Binding(
+                                get: { cachedSystemVoices.contains(where: { $0.identifier == state.config.ttsVoice }) ? state.config.ttsVoice : "" },
+                                set: { state.config.ttsVoice = $0 }
+                            )) {
+                                Text("Automatic").tag("")
+                                ForEach(cachedSystemVoices, id: \.identifier) { v in
                                     let q = v.quality == .premium ? " (Premium)" : (v.quality == .enhanced ? " (Enhanced)" : "")
                                     Text("\(v.name)\(q)").tag(v.identifier)
                                 }
                             }
                             .labelsHidden()
-                            .pickerStyle(.menu)
+                            .frame(width: Chrome.pickerWidth, alignment: .trailing)
                         }
                     } else {
-                        if state.config.ttsProvider == .custom || state.config.ttsProvider == .realtime {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(state.config.ttsProvider == .realtime
-                                     ? "WebSocket / Base URL (blank = Chat Inference Custom URL)"
-                                     : "Base URL (blank = Chat Inference Custom URL)")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.secondary)
-                                TextField("https://bifrost.example.com/v1", text: $state.config.ttsBaseURL)
-                                    .textFieldStyle(.roundedBorder)
-                            }
+                        DisclosureGroup("Connection Settings") {
+                        VStack(alignment: .leading, spacing: 8) {
+                        if state.config.ttsProvider == .openaiCompatible {
+                            URLPresetRow(
+                                title: "Base URL",
+                                placeholder: "https://api.openai.com/v1",
+                                url: $state.config.ttsBaseURL,
+                                presets: [
+                                    ("OpenAI", "https://api.openai.com/v1"),
+                                    ("AI Gateway", state.config.customBaseURL),
+                                ]
+                            )
+                        } else if state.config.ttsProvider == .realtime {
+                            URLPresetRow(
+                                title: "WebSocket URL",
+                                placeholder: "wss://...",
+                                url: $state.config.ttsBaseURL,
+                                presets: [
+                                    ("Gemini Live", TTSProvider.realtime.defaultBaseURL),
+                                    ("AI Gateway", state.config.customBaseURL),
+                                ]
+                            )
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text((state.config.ttsProvider == .custom || state.config.ttsProvider == .realtime) ? "API Key (optional)" : "\(state.config.ttsProvider.rawValue) API Key (blank = reuse)")
+                            Text("API Key")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(.secondary)
-                            SecureField("Optional API key override...", text: $state.config.ttsAPIKey)
+                            SecureField("Paste API key...", text: $state.config.ttsAPIKey)
                                 .textFieldStyle(.roundedBorder)
+                        }
+
+                        ModelInputRow(
+                            title: "Model",
+                            placeholder: "Enter model ID or click Fetch",
+                            model: $state.config.ttsModel,
+                            discovered: state.discoveredTTSModels,
+                            isFetching: state.isFetchingTTSModels,
+                            note: state.ttsModelsNote,
+                            onFetch: { state.fetchTTSModels() }
+                        )
+                        }
+                        .padding(.top, 4)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("Model")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                if !state.config.ttsModel.isEmpty {
-                                    Button("Use default") { state.config.ttsModel = "" }
-                                        .font(.caption2).buttonStyle(.plain).foregroundColor(Chrome.gold)
-                                }
-                            }
-                            TextField(state.config.ttsModel.isEmpty ? state.config.ttsProvider.defaultModel : "", text: $state.config.ttsModel)
-                                .textFieldStyle(.roundedBorder)
-                            Text("Default: \(state.config.ttsProvider.defaultModel)")
-                                .font(.caption2).foregroundColor(.white.opacity(0.4))
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("Voice (blank = \(state.config.ttsProvider.defaultVoice))")
+                                Text("Voice")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(.secondary)
                                 Spacer()
@@ -536,9 +975,8 @@ struct SettingsView: View {
                                 .buttonStyle(.plain)
                                 .foregroundColor(Chrome.gold)
                             }
-                            TextField(state.config.ttsProvider.defaultVoice, text: $state.config.ttsVoice)
+                            TextField("Enter voice or browse", text: $state.config.ttsVoice)
                                 .textFieldStyle(.roundedBorder)
-
                             if state.showVoiceBrowser {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
@@ -595,22 +1033,6 @@ struct SettingsView: View {
                             }
                         }
 
-                        if state.config.ttsProvider == .gemini || state.config.ttsProvider == .realtime {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 4) {
-                                    Text("Delivery / Character Style (optional)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.secondary)
-                                    InfoHelpBadge(
-                                        id: "ttsStyle",
-                                        text: "Describes how the selected voice should perform (e.g. 'deep gravelly orc warrior' or 'upbeat bronze dragon').",
-                                        state: state
-                                    )
-                                }
-                                TextField("e.g. deep gravelly orc warrior, or upbeat timekeeper", text: $state.config.ttsStyle)
-                                    .textFieldStyle(.roundedBorder)
-                            }
-                        }
                     }
 
                     HStack {
@@ -619,7 +1041,7 @@ struct SettingsView: View {
                                 .font(.callout)
                             InfoHelpBadge(
                                 id: "ttsAccent",
-                                text: "Accent applies to text-to-speech only: it picks the matching system voice and biases delivery. It does not change which language the microphone understands.",
+                                text: "Changes how supported voices pronounce words. An explicitly selected macOS voice takes precedence.",
                                 state: state
                             )
                         }
@@ -633,6 +1055,7 @@ struct SettingsView: View {
                         .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
 
+                    DisclosureGroup("Pitch and Speed") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Pitch (\(Int(state.config.ttsPitchCents)) cents)")
@@ -655,6 +1078,7 @@ struct SettingsView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.secondary)
                         Slider(value: $state.config.ttsSpeed, in: 0.75...1.35, step: 0.05)
+                    }
                     }
 
                     HStack(spacing: 8) {
@@ -681,25 +1105,100 @@ struct SettingsView: View {
                             .textSelection(.enabled)
                     }
 
-                    HStack(spacing: 8) {
-                        Button("Open TTS log") {
-                            NSWorkspace.shared.open(SpeechLog.fileURL.deletingLastPathComponent())
-                            NSWorkspace.shared.selectFile(SpeechLog.fileURL.path, inFileViewerRootedAtPath: SpeechLog.fileURL.deletingLastPathComponent().path)
-                        }
-                        .buttonStyle(ChromeSecondaryButtonStyle())
-                        Text("Exact text sent to the voice engine.")
+                }
+                SettingsSection(
+                    title: "Live Conversation",
+                    helpID: "liveVoice",
+                    helpText: "All-in-one two-way voice call (replaces AI & Dictation while active; shares Persona, Character & Tools). Supports both Bifrost/OpenAI Realtime and direct Gemini Live.",
+                    helpState: state
+                ) {
+                    Text("Two-way voice call — uses its own URL, key, and model while active.")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.55))
+
+                    ShortcutRecorderRow(title: "Shortcut", shortcut: $state.config.liveCallShortcut, state: state)
+
+                    URLPresetRow(
+                        title: "WebSocket URL",
+                        placeholder: TTSProvider.realtime.defaultBaseURL,
+                        url: $state.config.liveBaseURL,
+                        presets: [
+                            ("Gemini Live", TTSProvider.realtime.defaultBaseURL),
+                            ("AI Gateway", state.config.customBaseURL),
+                        ]
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("API Key")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        SecureField("Paste API key...", text: $state.config.liveAPIKey)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    ModelInputRow(
+                        title: "Model",
+                        placeholder: "Enter model ID or click Fetch",
+                        model: $state.config.liveModel,
+                        discovered: state.discoveredLiveModels,
+                        isFetching: state.isFetchingLiveModels,
+                        note: state.liveModelsNote,
+                        onFetch: { state.fetchLiveModels() }
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Voice")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Button(showLiveVoices ? "Hide Voices" : "Browse Voices") {
+                                showLiveVoices.toggle()
+                                if showLiveVoices {
+                                    state.fetchTTSVoices(useLiveKey: true)
+                                }
+                            }
                             .font(.caption2)
-                            .foregroundColor(.white.opacity(0.45))
-                        Spacer()
+                            .buttonStyle(.plain)
+                            .foregroundColor(Chrome.gold)
+                        }
+                        TextField("Enter voice (e.g. Kore) or browse", text: $state.config.liveVoice)
+                            .textFieldStyle(.roundedBorder)
+                        if showLiveVoices {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(state.availableTTSVoices.prefix(40)) { v in
+                                        Button {
+                                            state.config.liveVoice = v.name
+                                            showLiveVoices = false
+                                        } label: {
+                                            HStack {
+                                                Text(v.name)
+                                                    .font(.caption.weight(.medium))
+                                                    .foregroundColor(state.config.liveVoice == v.name ? Chrome.gold : .white)
+                                                if !v.description.isEmpty {
+                                                    Text("— \(v.description)")
+                                                        .font(.caption2)
+                                                        .foregroundColor(.white.opacity(0.55))
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer()
+                                            }
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .background(SlimScrollbars())
+                            .frame(maxHeight: 110)
+                            .background(Color.black.opacity(0.25))
+                            .cornerRadius(6)
+                        }
                     }
                 }
-                    }
-
-                    if state.settingsTab == .voice {
                         SettingsSection(
-                            title: "Voice Input (Speech to Text)",
+                            title: "Dictation",
                             helpID: "stt",
-                            helpText: "The mic button next to Ask starts/stops recording. Apple Speech is free and on-device; Gemini accepts WAV inline; OpenAI-compatible endpoints use /audio/transcriptions.",
+                            helpText: "Click the microphone to start or stop dictating. \(state.config.sttProvider.help)",
                             helpState: state
                         ) {
                             HStack {
@@ -708,21 +1207,23 @@ struct SettingsView: View {
                                 Spacer()
                                 Picker("STT Provider", selection: $state.config.sttProvider) {
                                     ForEach(STTProvider.allCases) { p in
-                                        Text(p.label).tag(p)
+                                        let suffix = (p == .parakeet && state.parakeetInstalled) ? " (Detected)" : ""
+                                        Text("\(p.label)\(suffix)").tag(p)
                                     }
                                 }
                                 .labelsHidden()
                                 .frame(width: Chrome.pickerWidth, alignment: .trailing)
                                 .onChange(of: state.config.sttProvider) { _, _ in
-                                    state.config.sttModel = ""
+                                    state.discoveredSTTModels = []
+                                    state.sttModelsNote = nil
+                                    state.refreshLocalSpeechModels()
                                 }
                             }
-
                             HStack(spacing: 6) {
                                 Image(systemName: "mic")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
-                                Text("Microphone: \(SpeechInput.defaultInputDeviceName() ?? "system default")")
+                                Text("Microphone: \(cachedInputDevice ?? "system default")")
                                     .font(.caption2)
                                     .foregroundColor(.white.opacity(0.6))
                                 Spacer()
@@ -736,151 +1237,244 @@ struct SettingsView: View {
                                 .foregroundColor(Chrome.gold)
                             }
 
-                            Text(state.config.sttProvider.help)
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.55))
-                                .fixedSize(horizontal: false, vertical: true)
-
                             let sttModel = state.config.sttModel.lowercased()
-                            if (state.config.sttProvider == .custom || state.config.sttProvider == .openai),
+                            if state.config.sttProvider == .openaiCompatible,
                                sttModel.contains("live") || sttModel.contains("tts") {
                                 HStack(alignment: .top, spacing: 6) {
-                                    Text("That model is for speech synthesis or live conversation, so one-shot transcription rejects it (HTTP 400). Bifrost currently has no one-shot transcription model.")
+                                    Text("Choose a transcription model, not a read-aloud or live conversation model.")
                                         .font(.caption2)
                                         .foregroundColor(.orange)
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Spacer()
-                                    Button("Use Apple") { state.config.sttProvider = .apple }
-                                        .buttonStyle(ChromeSecondaryButtonStyle())
                                 }
                             }
-
                             HStack {
-                                Toggle("Send as soon as transcription finishes", isOn: $state.config.sttAutoSend)
+                                Toggle("Send automatically after dictation", isOn: $state.config.sttAutoSend)
                                     .font(.callout)
                                     .help("Off: the transcript appears in the Ask field so you can edit it. On: it is sent immediately.")
                                 Spacer()
                             }
 
-                            Toggle("Remove filler words (um, uh, repeated words)", isOn: $state.config.sttCleanup)
+                            Toggle("Remove filler words", isOn: $state.config.sttCleanup)
                                 .font(.callout)
 
+                            HStack {
+                                Text("Trigger")
+                                    .font(.callout)
+                                Spacer()
+                                Picker("Dictation Trigger", selection: $state.config.dictationTriggerMode) {
+                                    ForEach(DictationTriggerMode.allCases) { mode in
+                                        Text(mode == .toggle ? "Toggle" : "Push-to-Talk").tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: Chrome.pickerWidth, alignment: .trailing)
+                            }
+
+                            ShortcutRecorderRow(title: "Shortcut", shortcut: $state.config.dictationShortcut, state: state)
+
+                            HStack {
+                                HStack(spacing: 4) {
+                                    Text("Spoken language")
+                                        .font(.callout)
+                                    InfoHelpBadge(
+                                        id: "sttLanguage",
+                                        text: "The language you speak into the microphone. It does not change the read-aloud voice.",
+                                        state: state
+                                    )
+                                }
+                                Spacer()
+                                Picker("Spoken language", selection: $state.config.sttLanguage) {
+                                    ForEach(SpeechLanguage.all) { lang in
+                                        Text(lang.label).tag(lang.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: Chrome.pickerWidth, alignment: .trailing)
+                            }
+
+                            switch state.config.sttProvider {
+                            case .apple:
+                                EmptyView()
+                            case .parakeet:
+                                if !state.parakeetInstalled {
+                                    HStack(spacing: 8) {
+                                        Text("Parakeet v3 (~600 MB) not downloaded")
+                                            .font(.caption2)
+                                            .foregroundColor(.orange)
+                                        Spacer()
+                                        Button(state.isDownloadingSpeechModel ? "Downloading..." : "Download") {
+                                            state.downloadParakeetModel()
+                                        }
+                                        .buttonStyle(ChromeSecondaryButtonStyle())
+                                        .disabled(state.isDownloadingSpeechModel)
+                                    }
+                                }
+                            case .localWhisper:
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("Whisper model")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                        Spacer()
+                                        if !state.discoveredWhisperModels.isEmpty {
+                                            Menu("Pick (\(state.discoveredWhisperModels.count))") {
+                                                ForEach(state.discoveredWhisperModels, id: \.path) { url in
+                                                    Button(url.lastPathComponent) {
+                                                        state.config.sttModel = url.path
+                                                    }
+                                                }
+                                            }
+                                            .font(.caption2)
+                                            .menuStyle(.borderlessButton)
+                                            .fixedSize()
+                                        }
+                                        Menu(state.isDownloadingSpeechModel ? "Downloading..." : "Download") {
+                                            ForEach(WhisperModelPreset.presets) { preset in
+                                                Button("\(preset.label) (\(preset.sizeLabel))") {
+                                                    state.downloadWhisperModel(preset)
+                                                }
+                                            }
+                                        }
+                                        .font(.caption2)
+                                        .menuStyle(.borderlessButton)
+                                        .fixedSize()
+                                        .disabled(state.isDownloadingSpeechModel)
+                                    }
+                                    TextField(
+                                        state.discoveredWhisperModels.first?.path ?? "Path to ggml-*.bin model file",
+                                        text: $state.config.sttModel
+                                    )
+                                    .textFieldStyle(.roundedBorder)
+                                    if state.whisperCLIPath == nil {
+                                        Text("Install whisper-cli (`brew install whisper-cpp`) to transcribe locally.")
+                                            .font(.caption2).foregroundColor(.orange)
+                                    }
+                                }
+                            case .openaiCompatible:
+                                URLPresetRow(
+                                    title: "Base URL",
+                                    placeholder: "https://api.openai.com/v1",
+                                    url: $state.config.sttBaseURL,
+                                    presets: [
+                                        ("OpenAI", "https://api.openai.com/v1"),
+                                        ("AI Gateway", state.config.customBaseURL),
+                                    ]
+                                )
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("API Key")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    SecureField("Paste API key...", text: $state.config.sttAPIKey)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                                ModelInputRow(
+                                    title: "Model",
+                                    placeholder: "Enter model ID or click Fetch",
+                                    model: $state.config.sttModel,
+                                    discovered: state.discoveredSTTModels,
+                                    isFetching: state.isFetchingSTTModels,
+                                    note: state.sttModelsNote,
+                                    onFetch: { state.fetchSTTModels() }
+                                )
+                            case .gemini:
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("API Key")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    SecureField("Paste API key...", text: $state.config.sttAPIKey)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                                ModelInputRow(
+                                    title: "Model",
+                                    placeholder: "Enter model ID or click Fetch",
+                                    model: $state.config.sttModel,
+                                    discovered: state.discoveredSTTModels,
+                                    isFetching: state.isFetchingSTTModels,
+                                    note: state.sttModelsNote,
+                                    onFetch: { state.fetchSTTModels() }
+                                )
+                            }
+                            if let note = state.speechModelDownloadNote {
+                                Text(note)
+                                    .font(.caption2)
+                                    .foregroundColor(note.hasPrefix("Download failed") ? .red : .green)
+                            }
+
                             HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 4) {
-                                        Text("Recognizer language")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(.secondary)
-                                        InfoHelpBadge(
-                                            id: "sttLanguage",
-                                            text: "Language spoken into the microphone for speech-to-text. Independent of the TTS accent; same BCP-47 codes, different direction.",
-                                            state: state
-                                        )
-                                    }
-                                    Picker("Recognizer language", selection: $state.config.sttLanguage) {
-                                        ForEach(SpeechLanguage.all) { lang in
-                                            Text(lang.label).tag(lang.id)
+                                let testingActive = state.isTestingDictation && state.isRecordingVoice
+                                let transcribing = state.isTestingDictation && state.isTranscribingDictation
+                                Button {
+                                    state.testDictation()
+                                } label: {
+                                    if transcribing {
+                                        HStack(spacing: 5) {
+                                            ProgressView().scaleEffect(0.55)
+                                            Text("Transcribing...")
                                         }
-                                    }
-                                    .labelsHidden()
-                                    .pickerStyle(.menu)
-                                }
-                                switch state.config.sttProvider {
-                                case .apple:
-                                    EmptyView()
-                                case .parakeet:
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Model version")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(.secondary)
-                                        Picker("Model version", selection: Binding(
-                                            get: { state.config.sttModel.lowercased() == "v2" ? "v2" : "v3" },
-                                            set: { state.config.sttModel = $0 == "v3" ? "" : $0 }
-                                        )) {
-                                            Text("Parakeet v3 (multilingual)").tag("v3")
-                                            Text("Parakeet v2 (English)").tag("v2")
-                                        }
-                                        .labelsHidden()
-                                        .pickerStyle(.menu)
-                                    }
-                                case .localWhisper:
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Model path (.bin)")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(.secondary)
-                                        TextField(SpeechInput.defaultWhisperModel() ?? "path/to/ggml-model.bin", text: $state.config.sttModel)
-                                            .textFieldStyle(.roundedBorder)
-                                        Text(SpeechInput.findWhisperCLI() == nil ? "whisper-cli not installed (brew install whisper-cpp)" : "Using \(SpeechInput.findWhisperCLI()!)")
-                                            .font(.caption2).foregroundColor(.white.opacity(0.4))
-                                    }
-                                case .gemini, .openai, .custom:
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("Model")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(.secondary)
-                                        TextField(state.config.sttProvider.defaultModel, text: $state.config.sttModel)
-                                            .textFieldStyle(.roundedBorder)
-                                        if !state.config.sttProvider.defaultModel.isEmpty {
-                                            Text("Default: \(state.config.sttProvider.defaultModel)")
-                                                .font(.caption2).foregroundColor(.white.opacity(0.4))
-                                        }
+                                    } else if testingActive {
+                                        Text("Stop & Transcribe")
+                                    } else {
+                                        Text("Test Dictation")
                                     }
                                 }
+                                .buttonStyle(GoldProminentButtonStyle())
+                                .disabled(transcribing || (!state.isTestingDictation && (state.isRecordingVoice || state.isTranscribingDictation)))
                             }
 
-                            if state.config.sttProvider == .custom {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Base URL (blank = Chat Inference Custom URL)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.secondary)
-                                    TextField("https://bifrost.example.com/v1", text: $state.config.sttBaseURL)
-                                        .textFieldStyle(.roundedBorder)
-                                }
+                            if let result = state.dictationTestResult {
+                                Text(result)
+                                    .font(.caption)
+                                    .foregroundColor(state.isTestingDictation ? Chrome.gold : (state.dictationTestSuccess ? .green : .red))
+                                    .textSelection(.enabled)
                             }
-
-                            if state.config.sttProvider == .custom || state.config.sttProvider == .gemini || state.config.sttProvider == .openai {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("API Key (blank = reuse provider key)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(.secondary)
-                                    SecureField("Optional API key override...", text: $state.config.sttAPIKey)
-                                        .textFieldStyle(.roundedBorder)
+                            Color.clear
+                                .frame(height: 0)
+                                .onDisappear {
+                                    if state.isTestingDictation && state.isRecordingVoice {
+                                        state.cancelDictationTest()
+                                    }
                                 }
-                            }
+        }
+    }
 
-                        }
-                    }
-
-                    if state.settingsTab == .wow {
-                        SettingsSection(
+    @ViewBuilder
+    private var wowTab: some View {
+        SettingsSection(
                             title: "Add-ons",
                             helpID: "wowAddons",
                             helpText: "Installs the Chromie addon (chat tab, /ask, /way) into detected WoW clients and enables it per character. Removal only touches this addon; chat history stays in ~/Library/Application Support/Chromie.",
                             helpState: state,
-                            trailing: AnyView(addonsMenu)
+                            trailing: { addonsMenu }
                         ) {
                             HStack(spacing: 6) {
-                                Text("Bundled addon: Chromie \(AddonInstaller.bundledVersion() ?? "not bundled")")
+                                Text("Bundled addon: Chromie \(cachedBundledVersion ?? "not bundled")")
                                     .font(.caption)
                                     .foregroundColor(.white.opacity(0.6))
                                 Spacer()
-                                Button("Rescan") { state.refreshWoWClients() }
+                                Button("Rescan") {
+                                    state.refreshWoWClients()
+                                    cachedBundledVersion = AddonInstaller.bundledVersion()
+                                }
                                     .font(.caption2)
                                     .buttonStyle(.plain)
                                     .foregroundColor(Chrome.gold)
 
                             }
 
-                            if let client = state.wowClients.first {
-                                let questie = client.root.appendingPathComponent("Interface/AddOns/QuestieDB/QuestieDB_Forever.toc")
-                                HStack(spacing: 4) {
+                            if state.wowClients.contains(where: { $0.root.lastPathComponent == "_forever_" }) {
+                                let installed = state.wowClients.contains { client in
+                                    FileManager.default.fileExists(atPath: client.addonsURL
+                                        .appendingPathComponent("QuestieDB/QuestieDB_Forever.toc").path)
+                                }
+                                HStack {
                                     Text("QuestieDB")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                    Text(FileManager.default.fileExists(atPath: questie.path) ? "detected — model can call wow_lookup_quest/npc/item" : "not installed")
-                                        .font(.caption2)
-                                        .foregroundColor(FileManager.default.fileExists(atPath: questie.path) ? .green : .orange)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.white.opacity(0.9))
                                     Spacer()
+                                    Text(installed ? "Installed" : "Not installed")
+                                        .font(.caption2)
+                                        .foregroundColor(installed ? .green.opacity(0.85) : .secondary)
                                 }
                             }
 
@@ -892,7 +1486,7 @@ struct SettingsView: View {
 
                             ForEach(state.wowClients) { client in
                                 let installed = AddonInstaller.version(inAddon: client.addonURL)
-                                let bundled = AddonInstaller.bundledVersion()
+                                let bundled = cachedBundledVersion
                                 let upToDate = installed != nil && installed == bundled
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
@@ -904,7 +1498,7 @@ struct SettingsView: View {
                                             .foregroundColor(installed == nil ? .orange : (upToDate ? .green : .yellow))
                                         Spacer()
 
-                                        if let installed {
+                                        if installed != nil {
                                             if upToDate {
                                                 Text("Up to date")
                                                     .font(.caption2)
@@ -919,35 +1513,11 @@ struct SettingsView: View {
                                         }
 
                                     }
-                                    Text(client.root.path)
-                                        .font(.caption2)
-                                        .foregroundColor(.white.opacity(0.35))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                                    .help(client.root.path)
                                 }
                                 .padding(.vertical, 2)
                             }
 
-                            .confirmationDialog(
-                                "Remove Chromie addon?",
-                                isPresented: Binding(
-                                    get: { state.pendingAddonRemoval != nil },
-                                    set: { if !$0 { state.pendingAddonRemoval = nil } }
-                                ),
-                                presenting: state.pendingAddonRemoval
-                            ) { client in
-                                Button("Remove addon", role: .destructive) {
-                                    state.removeAddon(client, deleteSavedVariables: false)
-                                    state.pendingAddonRemoval = nil
-                                }
-                                Button("Remove addon + SavedVariables", role: .destructive) {
-                                    state.removeAddon(client, deleteSavedVariables: true)
-                                    state.pendingAddonRemoval = nil
-                                }
-                                Button("Cancel", role: .cancel) { state.pendingAddonRemoval = nil }
-                            } message: { client in
-                                Text("Removes AddOns/Chromie from \(client.name). SavedVariables hold Chromie's in-game context (last ask, character snapshot).")
-                            }
 
                             if let notice = state.addonNotice {
                                 Text(notice)
@@ -957,10 +1527,58 @@ struct SettingsView: View {
                             }
 
                         }
+                        SettingsSection(title: "In-Game Connection") {
+                            HStack {
+                                Text("Chromie chat")
+                                    .font(.callout)
+                                Spacer()
+                                Text(state.wowConnectionStatus)
+                                    .font(.caption)
+                                    .foregroundColor(state.wowConnectionStatus == "Listening" ? .green : .orange)
+                            }
+                            if state.wowClients.contains(where: { $0.root != state.config.wowRoot }) {
+                                Picker("Character data from", selection: Binding(
+                                    get: { state.config.wowRoot },
+                                    set: { state.selectWoWClient($0) }
+                                )) {
+                                    if !state.wowClients.contains(where: { $0.root == state.config.wowRoot }) {
+                                        Text(WoWClient(id: state.config.wowRoot.path, root: state.config.wowRoot).name)
+                                            .tag(state.config.wowRoot)
+                                    }
+                                    ForEach(state.wowClients) { client in
+                                        Text(client.name).tag(client.root)
+                                    }
+                                }
+                            }
+                            Toggle("Refresh character automatically", isOn: $state.config.autoRefreshCharacter)
+                                .font(.callout)
+        }
+    }
+
+    @ViewBuilder
+    private var hudTab: some View {
+        SettingsSection(title: "Overlay") {
+                    HStack {
+                        HStack(spacing: 4) {
+                            Text("Appearance")
+                                .font(.callout)
+                            InfoHelpBadge(
+                                id: "overlayStyle",
+                                text: "Glass keeps a soft dark tint in-game. WoW Tracker blends cleanly over the world with sharp Questie-style drop shadows.",
+                                state: state
+                            )
+                        }
+                        Spacer()
+                        Picker("Appearance", selection: $state.config.overlayStyle) {
+                            ForEach(OverlayStyle.allCases) { style in
+                                Text(style.rawValue).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
 
-                    if state.settingsTab == .hud {
-                        SettingsSection(title: "Overlay") {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Opacity (\(Int(state.config.opacity * 100))%)")
                             .font(.caption.weight(.semibold))
@@ -997,151 +1615,76 @@ struct SettingsView: View {
 
                     Toggle("Auto-show overlay on /ask", isOn: $state.config.autoShowOnAsk)
                         .font(.callout)
-                }
-                    }
+        }
 
-                    if state.settingsTab == .wow {
-                        SettingsSection(title: "WoW & Permissions") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("WoWChatLog.txt Path")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Button("Detect") {
-                                state.detectLogPath()
+        SettingsSection(title: "Shortcuts") {
+            ShortcutRecorderRow(title: "Show / Hide Overlay", shortcut: $state.config.overlayShortcut, state: state)
+            ShortcutRecorderRow(title: "Click-Through Lock", shortcut: $state.config.lockShortcut, state: state)
+        }
+    }
+    @ViewBuilder
+    private var accessTab: some View {
+        SettingsSection(title: "macOS Permissions") {
+                            PermissionRow(
+                                icon: "mic",
+                                title: "Microphone",
+                                subtitle: "Needed for voice dictation",
+                                status: state.micPermission,
+                                isGranted: state.micPermission == "Granted",
+                                buttonTitle: state.micPermission == "Granted" ? "Recheck" : (state.micPermission == "Not requested" ? "Allow" : "Open Settings")
+                            ) {
+                                if state.micPermission == "Granted" {
+                                    state.refreshPermissions()
+                                } else if state.micPermission == "Not requested" {
+                                    state.requestMicPermission()
+                                } else {
+                                    openPrivacyPane("Privacy_Microphone")
+                                }
                             }
-                            .font(.caption2.weight(.medium))
-                            .buttonStyle(ChromeSecondaryButtonStyle())
-                            .controlSize(.small)
-                        }
-                        TextField("Path to WoWChatLog.txt", text: $state.config.logPath)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { state.restartWatcher() }
-                        if let status = state.logDetectStatus {
-                            Text(status)
-                                .font(.caption2)
-                                .foregroundColor(status.hasPrefix("✓") ? .green : .orange)
-                        }
-                    }
 
-                    HStack {
-                        Button("Open memory folder…") {
-                            MemoryFiles.ensure()
-                            NSWorkspace.shared.open(MemoryFiles.root)
-                        }
-                        .buttonStyle(ChromeSecondaryButtonStyle())
-                        Text("USER.md, MEMORY.md, notes and session transcripts")
-                            .font(.caption2)
-                            .foregroundColor(.white.opacity(0.45))
-                        Spacer()
-                    }
-
-                    Toggle("Auto-refresh character from WoW (WTF)", isOn: $state.config.autoRefreshCharacter)
-                        .font(.callout)
-
-                    Toggle("Accept /ask lines from the chat log (unsafe)", isOn: $state.config.allowChatLogAsks)
-                        .font(.callout)
-                        .help("Off by default: other players can type the marker into chat. The addon uses SavedVariables and the pixel bridge instead.")
-
-                    Divider().overlay(Color.white.opacity(0.08))
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "mic")
-                            .font(.system(size: 16))
-                            .foregroundColor(.secondary)
-                            .frame(width: 28, height: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Microphone")
-                                .font(.callout)
-                            Text(state.micPermission)
-                                .font(.caption2)
-                                .foregroundColor(state.micPermission == "Granted" ? .green : .orange)
-                        }
-                        Spacer()
-                        Button(state.micPermission == "Granted" ? "Recheck" : (state.micPermission == "Not requested" ? "Allow" : "Open Settings")) {
-                            if state.micPermission == "Granted" {
-                                state.refreshPermissions()
-                            } else if state.micPermission == "Not requested" {
-                                state.requestMicPermission()
-                            } else {
-                                openPrivacyPane("Privacy_Microphone")
+                            PermissionRow(
+                                icon: "waveform",
+                                title: "Speech Recognition",
+                                subtitle: "Needed only for macOS dictation",
+                                status: state.speechPermission,
+                                isGranted: state.speechPermission == "Granted",
+                                buttonTitle: state.speechPermission == "Granted" ? "Recheck" : (state.speechPermission == "Not requested" ? "Allow" : "Open Settings")
+                            ) {
+                                if state.speechPermission == "Granted" {
+                                    state.refreshPermissions()
+                                } else if state.speechPermission == "Not requested" {
+                                    state.requestSpeechPermission()
+                                } else {
+                                    openPrivacyPane("Privacy_SpeechRecognition")
+                                }
                             }
-                        }
-                        .buttonStyle(ChromeSecondaryButtonStyle())
-                    }
 
-                    HStack(spacing: 8) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 16))
-                            .foregroundColor(.secondary)
-                            .frame(width: 28, height: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Speech Recognition")
-                                .font(.callout)
-                            Text(state.speechPermission)
-                                .font(.caption2)
-                                .foregroundColor(state.speechPermission == "Granted" ? .green : .orange)
-                        }
-                        Spacer()
-                        Button(state.speechPermission == "Granted" ? "Recheck" : (state.speechPermission == "Not requested" ? "Allow" : "Open Settings")) {
-                            if state.speechPermission == "Granted" {
-                                state.refreshPermissions()
-                            } else if state.speechPermission == "Not requested" {
-                                state.requestSpeechPermission()
-                            } else {
-                                openPrivacyPane("Privacy_SpeechRecognition")
+                            PermissionRow(
+                                icon: "rectangle.dashed.badge.record",
+                                title: "Screen Recording",
+                                subtitle: "Needed for live WoW questions and Snap",
+                                status: state.hasScreenPermission ? "Granted" : "Not granted",
+                                isGranted: state.hasScreenPermission,
+                                buttonTitle: state.hasScreenPermission ? "Recheck" : "Open Settings",
+                                action: {
+                                    if !state.hasScreenPermission {
+                                        ScreenCapture.requestPermission()
+                                    }
+                                    state.refreshPermissions()
+                                }
+                            ) {
+                                if !state.hasScreenPermission {
+                                    HStack(spacing: 5) {
+                                        Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                                            .resizable()
+                                            .frame(width: 18, height: 18)
+                                            .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
+                                        Text("Drag into System Settings if Chromie is missing")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
                             }
-                        }
-                        .buttonStyle(ChromeSecondaryButtonStyle())
-                    }
-
-                    HStack(spacing: 8) {
-                        Image(systemName: "rectangle.dashed.badge.record")
-                            .font(.system(size: 16))
-                            .foregroundColor(.secondary)
-                            .frame(width: 28, height: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Screen Recording")
-                                .font(.callout)
-                            Text(state.hasScreenPermission ? "Granted (for Snap & PixelBridge)" : "Not granted — add Chromie in Settings")
-                                .font(.caption2)
-                                .foregroundColor(state.hasScreenPermission ? .green : .orange)
-                            HStack(spacing: 5) {
-                                Image(nsImage: Bundle.main.image(forResource: "AppIcon") ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
-                                    .resizable()
-                                    .frame(width: 18, height: 18)
-                                    .cornerRadius(4)
-                                    .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
-                                    .help("Drag Chromie into System Settings → Screen Recording")
-                                Text("Drag this icon into the list")
-                                    .font(.caption2)
-                                    .foregroundColor(.white.opacity(0.45))
-                            }
-                            Text("PixelBridge: \(state.pixelBridgeStatus)")
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.5))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Spacer()
-                        Button(state.hasScreenPermission ? "Recheck" : "Open Settings") {
-                            if !state.hasScreenPermission {
-                                ScreenCapture.requestPermission()
-                                openPrivacyPane("Privacy_ScreenCapture")
-                            }
-                            state.refreshPermissions()
-                        }
-                        .buttonStyle(ChromeSecondaryButtonStyle())
-                    }
-                }
-                    }
-                }
-                .background(SlimScrollbars())
-                .padding(12)
-                .controlSize(.small)
-                .tint(Chrome.gold)
-            }
         }
     }
 }

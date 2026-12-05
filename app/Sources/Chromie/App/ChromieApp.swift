@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -41,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let flag = CommandLine.arguments.firstIndex(of: "--install-addon"),
            flag + 1 < CommandLine.arguments.count {
             let root = URL(fileURLWithPath: CommandLine.arguments[flag + 1]).standardizedFileURL
-            let client = WoWClient(id: root.path, name: root.lastPathComponent, root: root)
+            let client = WoWClient(id: root.path, root: root)
             do {
                 let version = try AddonInstaller.install(client)
                 let enabled = (try? AddonInstaller.enableForAllCharacters(client)) ?? 0
@@ -120,15 +119,15 @@ struct ChromieMenu: View {
         Menu("Overlay") {
             Toggle("Click-through", isOn: Binding(
                 get: { state.isClickThrough },
-                set: { _ in state.toggleClickThrough() }
+                set: { if $0 != state.isClickThrough { state.toggleClickThrough() } }
             ))
-            Toggle("Watch chat log", isOn: Binding(
+            Toggle("Listen for WoW questions", isOn: Binding(
                 get: { state.isWatching },
-                set: { _ in state.toggleWatching() }
+                set: { if $0 != state.isWatching { state.toggleWatching() } }
             ))
             Divider()
             Button("Snap Screenshot") { state.snapScreenshot() }
-            Button("Collapse to Title Bar") { state.toggleCollapsed() }
+            Button(state.isCollapsed ? "Expand Overlay" : "Collapse to Title Bar") { state.toggleCollapsed() }
         }
 
         Divider()

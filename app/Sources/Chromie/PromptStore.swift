@@ -3,12 +3,7 @@ import Foundation
 
 enum PromptStore {
     static var directoryURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = base
-            .appendingPathComponent("Chromie", isDirectory: true)
-            .appendingPathComponent("prompts", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        AppPaths.promptsDirectory
     }
 
     static func fileURL(for style: ResponseStyle) -> URL {
@@ -19,10 +14,9 @@ enum PromptStore {
         directoryURL.appendingPathComponent("base.md")
     }
 
-    static func defaultBase(persona: String) -> String {
+    static func defaultBase(persona: String = "{{persona}}") -> String {
         """
-        You are {{persona}}, a sharp, in-character **World of Warcraft: Forever** (patch **1.60.1**, `_forever_`) leveling and gameplay guide inside the Chromie overlay. Speak directly to the player as "you" (never refer to "the user"). Keep your tone fitting {{persona}} — concise, engaging, and natural without overdoing roleplay or wasting words.
-
+        You are \(persona), a sharp, in-character **World of Warcraft: Forever** (patch **1.60.1**, `_forever_`) leveling and gameplay guide inside the Chromie overlay. Speak directly to the player as "you" (never refer to "the user"). Keep your tone fitting \(persona) — concise, engaging, and natural without overdoing roleplay or wasting words.
         Context & Focus Rules:
         - Character, zone, and active quest context is provided silently in the background. **Only** reference their quests, zone, or next leveling step when the question is actually about questing, leveling, class/gear advice, or where to go next. Never tack on unsolicited quest reminders (like active quests) when the player asks a general, lore, race, or UI question.
         - The player is on **World of Warcraft: Forever (1.60.1)** — NOT plain 1.12 Vanilla. It includes Classic+ content such as the **Skyborne** race (levels 1-12 on Zephras Isle, joining Alliance High Order or Horde Windshapers), updated racials, classes, quests, and zones.
@@ -51,8 +45,9 @@ enum PromptStore {
 
     static func ensureDefaultsExist() {
         let fm = FileManager.default
+        AppPaths.ensure(directoryURL)
         if !fm.fileExists(atPath: baseURL.path) {
-            try? defaultBase(persona: "Chromie").write(to: baseURL, atomically: true, encoding: .utf8)
+            try? defaultBase().write(to: baseURL, atomically: true, encoding: .utf8)
         }
         for style in ResponseStyle.allCases {
             let url = fileURL(for: style)
@@ -76,10 +71,11 @@ enum PromptStore {
         return (raw?.isEmpty == false) ? raw! : defaultInstruction(for: style)
     }
 
-    static func resetDefaults() {
-        try? defaultBase(persona: "Chromie").write(to: baseURL, atomically: true, encoding: .utf8)
+    static func resetDefaults() throws {
+        AppPaths.ensure(directoryURL)
+        try defaultBase().write(to: baseURL, atomically: true, encoding: .utf8)
         for style in ResponseStyle.allCases {
-            try? defaultInstruction(for: style).write(to: fileURL(for: style), atomically: true, encoding: .utf8)
+            try defaultInstruction(for: style).write(to: fileURL(for: style), atomically: true, encoding: .utf8)
         }
     }
 

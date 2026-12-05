@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// Use the SwiftUI.State property wrapper directly on CommandLineTools toolchains without SwiftUIMacros.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 /// Shared chrome metrics so the header, session bar, and settings tab strip
 /// keep identical heights, paddings, and icon sizes across modes.
 enum Chrome {

@@ -24,6 +24,8 @@ BIN="$BIN_DIR/Chromie"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Chromie"
+rm -rf "$APP/Contents/Resources/Chromie_Chromie.bundle"
+cp -R "$BIN_DIR/Chromie_Chromie.bundle" "$APP/Contents/Resources/"
 cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
 rm -rf "$APP/Contents/Resources/Chromie-addon"
 mkdir -p "$APP/Contents/Resources/Chromie-addon"

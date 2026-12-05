@@ -2,45 +2,54 @@ import AVFoundation
 import CoreAudio
 import FluidAudio
 import Foundation
+import os
 import Speech
 
 enum STTProvider: String, CaseIterable, Identifiable {
     case apple = "Apple (on-device)"
-    case gemini = "Google Gemini"
-    case openai = "OpenAI"
     case parakeet = "Parakeet (local, FluidAudio)"
     case localWhisper = "Local Whisper (whisper.cpp)"
-    case custom = "Custom (OpenAI-compatible)"
+    case openaiCompatible = "OpenAI-Compatible"
+    case gemini = "Google Gemini"
 
     var id: String { rawValue }
 
-    var label: String { rawValue }
-
-    var defaultModel: String {
+    var label: String {
         switch self {
-        case .apple: return ""
-        case .gemini: return "gemini-3.5-flash-lite"
-        case .openai: return "whisper-1"
-        case .parakeet: return ""
-        case .localWhisper: return ""
-        case .custom: return "whisper-1"
+        case .apple: return "macOS"
+        case .parakeet: return "Local (Parakeet)"
+        case .localWhisper: return "Local (Whisper)"
+        case .openaiCompatible: return "OpenAI-Compatible"
+        case .gemini: return "Gemini"
+        }
+    }
+
+    var defaultBaseURL: String {
+        switch self {
+        case .openaiCompatible: return "https://api.openai.com/v1"
+        case .apple, .parakeet, .localWhisper, .gemini: return ""
         }
     }
 
     var help: String {
         switch self {
-        case .apple:
-            return "Uses the macOS Speech framework. Free, offline (when the locale supports on-device recognition), no API key. Needs Microphone + Speech Recognition permission."
-        case .gemini:
-            return "Records a WAV clip and sends it to Gemini as inline audio. Reuses your Gemini API key (Voice tab override wins)."
-        case .openai:
-            return "Uploads the clip to /audio/transcriptions (Whisper-compatible). Reuses your OpenAI key."
-        case .parakeet:
-            return "NVIDIA Parakeet TDT via FluidAudio's CoreML models. Fast, offline, multilingual; downloads the model on first use, no API key."
-        case .localWhisper:
-            return "Runs your local whisper.cpp CLI against a ggml model of your choosing. Install the CLI with `brew install whisper-cpp`; no API key, offline."
-        case .custom:
-            return "Any OpenAI-compatible /audio/transcriptions endpoint (Bifrost, llama.cpp server, vLLM)."
+        case .apple: return "Uses macOS on-device speech recognition with no setup."
+        case .parakeet: return "Uses FluidAudio Parakeet locally when downloaded on disk."
+        case .localWhisper: return "Runs offline with whisper.cpp and a downloaded ggml .bin model."
+        case .openaiCompatible: return "Posts audio to /audio/transcriptions on OpenAI or a compatible endpoint."
+        case .gemini: return "Sends audio directly to Gemini for transcription."
+        }
+    }
+
+    static func fromPersisted(_ raw: String?) -> (provider: STTProvider, migratedBaseURL: String?) {
+        switch raw {
+        case "Apple (on-device)": return (.apple, nil)
+        case "Parakeet (local, FluidAudio)": return (.parakeet, nil)
+        case "Local Whisper (whisper.cpp)": return (.localWhisper, nil)
+        case "OpenAI": return (.openaiCompatible, "https://api.openai.com/v1")
+        case "Custom (OpenAI-compatible)", "OpenAI-Compatible": return (.openaiCompatible, nil)
+        case "Google Gemini": return (.gemini, nil)
+        default: return (.apple, nil)
         }
     }
 }
@@ -48,7 +57,7 @@ enum STTProvider: String, CaseIterable, Identifiable {
 struct SpeechLanguage: Identifiable, Hashable {
     let id: String
     let name: String
-    var label: String { "\(name) · \(id)" }
+    var label: String { name }
 
     static let all: [SpeechLanguage] = [
         .init(id: "en-US", name: "English (US)"),
@@ -71,10 +80,11 @@ struct SpeechLanguage: Identifiable, Hashable {
 final class SpeechInput: NSObject, ObservableObject {
     @Published var isRecording = false
     @Published var status: String?
+    @Published var isTranscribing = false
 
     var onTranscript: ((String) -> Void)?
     var onPartial: ((String) -> Void)?
-
+    var onError: ((String) -> Void)?
     private var recorder: AVAudioRecorder?
     private var fileURL: URL?
     private var audioEngine: AVAudioEngine?
@@ -82,63 +92,118 @@ final class SpeechInput: NSObject, ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var latestPartial: String = ""
     private var recognizerRef: SFSpeechRecognizer?
-    private var lastRMS: Float = 0
-    private var lastDuration: Double = 0
-    private var streamingFinalPending = false
+    private var analyzerStorage: Any?
+    private var analyzerTask: Task<Void, Never>?
+    private var analyzerInputContinuation: Any?
+    private var streamingGeneration = 0
+    private var isStarting = false
+    private var cachedParakeetManager: AsrManager?
+    private var cachedParakeetVersion: AsrModelVersion?
+    private static let fillerRegex = try? NSRegularExpression(
+        pattern: "\\b(?:um+|uh+|erm?|ah+|hmm+|mhm|you know|I mean)\\b[,.]?",
+        options: [.caseInsensitive]
+    )
+    private static let repeatRegex = try? NSRegularExpression(
+        pattern: "\\b(\\w+)(?:\\s+\\1\\b)+",
+        options: [.caseInsensitive]
+    )
 
-    static func cleanup(_ raw: String, removeFillers: Bool) -> String {
+    static func cleanup(_ raw: String, removeFillers: Bool, appendPeriod: Bool = true) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return s }
         if removeFillers {
-            let filler = "\\b(?:um+|uh+|erm?|ah+|hmm+|mhm|you know|I mean)\\b[,.]?"
-            if let r = try? NSRegularExpression(pattern: filler, options: [.caseInsensitive]) {
+            if let r = fillerRegex {
                 s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
             }
-            // collapse immediate word repetitions ("the the", "we we")
-            if let r = try? NSRegularExpression(pattern: "\\b(\\w+)(?:\\s+\\1\\b)+", options: [.caseInsensitive]) {
+            if let r = repeatRegex {
                 s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
             }
         }
         s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let first = s.first { s = String(first).uppercased() + s.dropFirst() }
-        if let last = s.last, !".!?".contains(last) { s += "." }
+        if appendPeriod, let last = s.last, !".!?".contains(last) { s += "." }
         return s
     }
 
     func toggle(config: CompanionConfig) {
         if isRecording {
-            if config.sttProvider == .apple, audioEngine != nil {
+            if analyzerStorage != nil || audioEngine != nil {
                 stopAppleStreaming(emit: true, config: config)
             } else {
                 finishRecording(config: config)
             }
         } else {
+            guard !isStarting else { return }
             Task { await start(config: config) }
         }
     }
 
+    func startDictation(config: CompanionConfig) {
+        guard !isRecording, !isStarting, !isTranscribing else { return }
+        Task { await start(config: config) }
+    }
+
+    func stopDictation(config: CompanionConfig) {
+        guard isRecording else { return }
+        if analyzerStorage != nil || audioEngine != nil {
+            stopAppleStreaming(emit: true, config: config)
+        } else {
+            finishRecording(config: config)
+        }
+    }
+    func cancel() {
+        streamingGeneration += 1
+        audioEngine?.stop()
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+        finishModernAnalyzer(cancel: true)
+        audioEngine = nil
+        recognitionRequest = nil
+        recognitionTask = nil
+        recognizerRef = nil
+        latestPartial = ""
+        recorder?.stop()
+        recorder = nil
+        if let url = fileURL {
+            try? FileManager.default.removeItem(at: url)
+            fileURL = nil
+        }
+        isRecording = false
+        isTranscribing = false
+        status = nil
+    }
+
+    private func fail(_ message: String) {
+        status = message
+        onError?(message)
+    }
+
     private func start(config: CompanionConfig) async {
+        guard !isStarting, !isRecording else { return }
+        isStarting = true
+        defer { isStarting = false }
         status = nil
         let granted = await withCheckedContinuation { continuation in
             AVCaptureDevice.requestAccess(for: .audio) { continuation.resume(returning: $0) }
         }
         guard granted else {
-            status = "Microphone access denied (System Settings → Privacy & Security → Microphone)."
+            fail("Microphone access denied (System Settings → Privacy & Security → Microphone).")
             return
         }
-
         if config.sttProvider == .apple {
+            if #available(macOS 26.0, *), SpeechTranscriber.isAvailable {
+                await startModernAppleStreaming(config: config)
+                return
+            }
             let speechGranted = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
             }
             guard speechGranted else {
-                status = "Speech Recognition access denied (System Settings → Privacy & Security → Speech Recognition)."
+                fail("Speech Recognition access denied (System Settings → Privacy & Security → Speech Recognition).")
                 return
             }
-        }
-
-        if config.sttProvider == .apple {
             startAppleStreaming(config: config)
             return
         }
@@ -156,20 +221,25 @@ final class SpeechInput: NSObject, ObservableObject {
         do {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.prepareToRecord()
-            recorder.record()
+            guard recorder.record() else {
+                try? FileManager.default.removeItem(at: url)
+                fail("Could not start microphone recording.")
+                return
+            }
             self.recorder = recorder
             self.fileURL = url
             self.isRecording = true
             self.status = "Listening…"
         } catch {
-            status = "Recorder error: \(error.localizedDescription)"
+            try? FileManager.default.removeItem(at: url)
+            fail("Recorder error: \(error.localizedDescription)")
         }
     }
 
     private func startAppleStreaming(config: CompanionConfig) {
         let locale = Locale(identifier: config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage)
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
-            status = "Speech recognition unavailable for \(locale.identifier)."
+            fail("Speech recognition unavailable for \(locale.identifier).")
             return
         }
         do {
@@ -184,7 +254,7 @@ final class SpeechInput: NSObject, ObservableObject {
                 format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1) ?? format
             }
             guard format.sampleRate > 0, format.channelCount > 0 else {
-                status = "No usable microphone input. Pick an input in System Settings → Sound."
+                fail("No usable microphone input. Pick an input in System Settings → Sound.")
                 return
             }
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
@@ -194,26 +264,28 @@ final class SpeechInput: NSObject, ObservableObject {
             try engine.start()
 
             latestPartial = ""
-            streamingFinalPending = false
+            streamingGeneration += 1
+            let gen = streamingGeneration
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.streamingGeneration == gen else { return }
                     if let result {
                         let text = result.bestTranscription.formattedString
                         self.latestPartial = text
                         if !text.isEmpty {
-                            self.onPartial?(Self.cleanup(text, removeFillers: config.sttCleanup))
+                            self.onPartial?(Self.cleanup(text, removeFillers: config.sttCleanup, appendPeriod: false))
                         }
                         if result.isFinal {
-                            self.finishStreaming(emit: true, config: config)
+                            self.stopAppleStreaming(emit: true, config: config)
+                            return
                         }
                     }
                     if let error {
                         if self.latestPartial.isEmpty {
-                            self.status = "Speech error: \(error.localizedDescription)"
+                            self.fail("Speech error: \(error.localizedDescription)")
                             self.stopAppleStreaming(emit: false, config: config)
                         } else {
-                            self.finishStreaming(emit: true, config: config)
+                            self.stopAppleStreaming(emit: true, config: config)
                         }
                     }
                 }
@@ -223,11 +295,152 @@ final class SpeechInput: NSObject, ObservableObject {
             isRecording = true
             status = "Listening…"
         } catch {
-            status = "Microphone error: \(error.localizedDescription)"
+            fail("Microphone error: \(error.localizedDescription)")
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private func startModernAppleStreaming(config: CompanionConfig) async {
+        let requested = Locale(identifier: config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage)
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
+            startAppleStreaming(config: config)
+            return
+        }
+        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        let assetStatus = await AssetInventory.status(forModules: [transcriber])
+        if assetStatus == .unsupported {
+            startAppleStreaming(config: config)
+            return
+        }
+        if assetStatus == .supported {
+            status = "Preparing macOS speech model…"
+            if let installReq = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                try? await installReq.downloadAndInstall()
+            }
+        }
+
+        do {
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            var format = input.outputFormat(forBus: 0)
+            if format.sampleRate <= 0 || format.channelCount == 0 {
+                format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1) ?? format
+            }
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                fail("No usable microphone input. Pick an input in System Settings → Sound.")
+                return
+            }
+            let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: format) ?? format
+            let converter = targetFormat == format ? nil : AVAudioConverter(from: format, to: targetFormat)
+
+            var streamContinuation: AsyncStream<AnalyzerInput>.Continuation?
+            let stream = AsyncStream<AnalyzerInput> { streamContinuation = $0 }
+            guard let continuation = streamContinuation else { return }
+
+            let analyzer = SpeechAnalyzer(inputSequence: stream, modules: [transcriber])
+            try await analyzer.prepareToAnalyze(in: targetFormat)
+
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+                if let converter,
+                   let converted = Self.convertBuffer(buffer, using: converter, targetFormat: targetFormat) {
+                    continuation.yield(AnalyzerInput(buffer: converted))
+                } else if converter == nil {
+                    continuation.yield(AnalyzerInput(buffer: buffer))
+                }
+            }
+            engine.prepare()
+            try engine.start()
+
+            latestPartial = ""
+            streamingGeneration += 1
+            let gen = streamingGeneration
+            analyzerStorage = analyzer
+            analyzerInputContinuation = continuation
+            audioEngine = engine
+            isRecording = true
+            status = "Listening…"
+
+            analyzerTask = Task { @MainActor [weak self] in
+                var finalizedText = ""
+                do {
+                    for try await result in transcriber.results {
+                        guard let self, self.streamingGeneration == gen else { break }
+                        let chunk = String(result.text.characters)
+                        if result.isFinal {
+                            finalizedText = Self.appendSegment(finalizedText, chunk)
+                            self.latestPartial = finalizedText
+                        } else {
+                            self.latestPartial = Self.appendSegment(finalizedText, chunk)
+                        }
+                        if !self.latestPartial.isEmpty {
+                            self.onPartial?(Self.cleanup(self.latestPartial, removeFillers: config.sttCleanup, appendPeriod: false))
+                        }
+                    }
+                } catch {
+                    if let self, self.streamingGeneration == gen, self.latestPartial.isEmpty {
+                        self.fail("Speech error: \(error.localizedDescription)")
+                    }
+                }
+            }
+        } catch {
+            fail("Speech analyzer error: \(error.localizedDescription)")
+        }
+    }
+
+    private static func appendSegment(_ base: String, _ segment: String) -> String {
+        let seg = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !seg.isEmpty else { return base }
+        guard !base.isEmpty else { return seg }
+        return base + " " + seg
+    }
+
+    private static func convertBuffer(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter, targetFormat: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let ratio = targetFormat.sampleRate / max(1, buffer.format.sampleRate)
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return nil }
+        var consumed = false
+        var err: NSError?
+        converter.convert(to: out, error: &err) { _, status in
+            if consumed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return err == nil && out.frameLength > 0 ? out : nil
+    }
+
+    private func finishModernAnalyzer(cancel: Bool) {
+        if #available(macOS 26.0, *),
+           let cont = analyzerInputContinuation as? AsyncStream<AnalyzerInput>.Continuation {
+            cont.finish()
+        }
+        analyzerInputContinuation = nil
+        let task = analyzerTask
+        analyzerTask = nil
+        if cancel {
+            task?.cancel()
+            if #available(macOS 26.0, *), let analyzer = analyzerStorage as? SpeechAnalyzer {
+                Task { await analyzer.cancelAndFinishNow() }
+            }
+            analyzerStorage = nil
+            return
+        }
+        if #available(macOS 26.0, *), let analyzer = analyzerStorage as? SpeechAnalyzer {
+            analyzerStorage = nil
+            Task {
+                try? await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+        } else {
+            analyzerStorage = nil
         }
     }
 
     private func stopAppleStreaming(emit: Bool, config: CompanionConfig) {
+        let wasModern = analyzerStorage != nil
+        streamingGeneration += 1
         audioEngine?.stop()
         if let input = audioEngine?.inputNode {
             input.removeTap(onBus: 0)
@@ -236,20 +449,56 @@ final class SpeechInput: NSObject, ObservableObject {
         audioEngine = nil
         recognitionRequest = nil
         isRecording = false
-        if emit { finishStreaming(emit: true, config: config) }
-    }
 
-    private func finishStreaming(emit: Bool, config: CompanionConfig) {
-        guard emit else { return }
-        let text = Self.cleanup(latestPartial, removeFillers: config.sttCleanup)
+        if wasModern {
+            let taskToWait = analyzerTask
+            if #available(macOS 26.0, *),
+               let cont = analyzerInputContinuation as? AsyncStream<AnalyzerInput>.Continuation {
+                cont.finish()
+            }
+            analyzerInputContinuation = nil
+            let analyzerBox = analyzerStorage
+            analyzerStorage = nil
+            analyzerTask = nil
+            if emit {
+                isTranscribing = true
+                status = "Finalizing…"
+                Task { @MainActor in
+                    if #available(macOS 26.0, *), let analyzer = analyzerBox as? SpeechAnalyzer {
+                        try? await analyzer.finalizeAndFinishThroughEndOfInput()
+                    }
+                    _ = await taskToWait?.value
+                    self.isTranscribing = false
+                    let finalText = Self.cleanup(self.latestPartial, removeFillers: config.sttCleanup)
+                    self.latestPartial = ""
+                    if finalText.isEmpty {
+                        self.fail("No speech detected.")
+                    } else {
+                        self.status = nil
+                        self.onTranscript?(finalText)
+                    }
+                }
+            } else {
+                taskToWait?.cancel()
+                if #available(macOS 26.0, *), let analyzer = analyzerBox as? SpeechAnalyzer {
+                    Task { await analyzer.cancelAndFinishNow() }
+                }
+                latestPartial = ""
+            }
+            return
+        }
+
+        let finalText = Self.cleanup(latestPartial, removeFillers: config.sttCleanup)
         recognitionTask?.cancel()
         recognitionTask = nil
         latestPartial = ""
-        if text.isEmpty {
-            status = String(format: "No speech detected (level %.4f, %.2fs).", lastRMS, lastDuration)
+        recognizerRef = nil
+        guard emit else { return }
+        if finalText.isEmpty {
+            fail("No speech detected.")
         } else {
             status = nil
-            onTranscript?(text)
+            onTranscript?(finalText)
         }
     }
 
@@ -259,17 +508,25 @@ final class SpeechInput: NSObject, ObservableObject {
         isRecording = false
         guard let url = fileURL else { return }
         fileURL = nil
+        isTranscribing = true
         status = "Transcribing…"
 
         Task {
-            defer { try? FileManager.default.removeItem(at: url) }
+            defer {
+                try? FileManager.default.removeItem(at: url)
+                self.isTranscribing = false
+            }
             do {
                 let text = try await transcribe(file: url, config: config)
                 let clean = Self.cleanup(text, removeFillers: config.sttCleanup)
-                status = clean.isEmpty ? "No speech detected." : nil
-                if !clean.isEmpty { onTranscript?(clean) }
+                if clean.isEmpty {
+                    fail("No speech detected.")
+                } else {
+                    status = nil
+                    onTranscript?(clean)
+                }
             } catch {
-                status = "Transcription failed: \(error.localizedDescription)"
+                fail("Transcription failed: \(error.localizedDescription)")
             }
         }
     }
@@ -285,15 +542,16 @@ final class SpeechInput: NSObject, ObservableObject {
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID) == noErr,
               deviceID != 0 else { return nil }
 
-        var name: CFString = "" as CFString
-        var nameSize = UInt32(MemoryLayout<CFString>.size)
+        var name: Unmanaged<CFString>?
+        var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var nameAddress = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        guard AudioObjectGetPropertyData(deviceID, &nameAddress, 0, nil, &nameSize, &name) == noErr else { return nil }
-        return name as String
+        guard AudioObjectGetPropertyData(deviceID, &nameAddress, 0, nil, &nameSize, &name) == noErr,
+              let cfName = name?.takeRetainedValue() else { return nil }
+        return cfName as String
     }
 
     /// Rejects very short or silent clips before they reach a model that would
@@ -302,6 +560,7 @@ final class SpeechInput: NSObject, ObservableObject {
         guard let file = try? AVAudioFile(forReading: url) else { return true }
         let frames = AVAudioFrameCount(file.length)
         guard frames > 0 else { return false }
+        guard file.fileFormat.sampleRate > 0 else { return true }
         let duration = Double(frames) / file.fileFormat.sampleRate
         guard duration >= 0.2 else { return false }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
@@ -325,12 +584,12 @@ final class SpeechInput: NSObject, ObservableObject {
             return try await transcribeApple(file: file, language: config.sttLanguage)
         case .gemini:
             return try await transcribeGemini(file: file, config: config)
-        case .openai, .custom:
+        case .openaiCompatible:
             return try await transcribeOpenAI(file: file, config: config)
         case .parakeet:
             return try await transcribeParakeet(file: file, config: config)
         case .localWhisper:
-            return try transcribeLocalWhisper(file: file, config: config)
+            return try await transcribeLocalWhisper(file: file, config: config)
         }
     }
 
@@ -346,15 +605,21 @@ final class SpeechInput: NSObject, ObservableObject {
         if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
 
         return try await withCheckedThrowingContinuation { continuation in
-            var finished = false
+            let finished = OSAllocatedUnfairLock(initialState: false)
             recognizer.recognitionTask(with: request) { result, error in
-                if finished { return }
+                let isDone = (error != nil || result?.isFinal == true || (result == nil && error == nil))
+                let shouldResume = finished.withLock { flag -> Bool in
+                    guard !flag, isDone else { return false }
+                    flag = true
+                    return true
+                }
+                guard shouldResume else { return }
                 if let error {
-                    finished = true
                     continuation.resume(throwing: error)
                 } else if let result, result.isFinal {
-                    finished = true
                     continuation.resume(returning: result.bestTranscription.formattedString)
+                } else {
+                    continuation.resume(returning: "")
                 }
             }
         }
@@ -363,12 +628,16 @@ final class SpeechInput: NSObject, ObservableObject {
     // MARK: - Gemini (inline audio)
 
     private func transcribeGemini(file: URL, config: CompanionConfig) async throws -> String {
-        let key = sttKey(config) ?? config.key(for: .gemini)
-        guard !key.isEmpty else { throw STTError.missingKey("Gemini") }
-        let model = config.sttModel.isEmpty ? STTProvider.gemini.defaultModel : config.sttModel
+        let key = config.sttAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw STTError.missingKey("Gemini (Dictation)") }
+        let model = config.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw STTError.unavailable("No Gemini dictation model set. Open Voice → Dictation to fetch or enter a model ID.")
+        }
         let data = try Data(contentsOf: file)
 
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+        let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(encodedModel):generateContent") else {
             throw STTError.badResponse("Invalid Gemini model \(model)")
         }
         var request = URLRequest(url: url)
@@ -401,22 +670,24 @@ final class SpeechInput: NSObject, ObservableObject {
     // MARK: - OpenAI-compatible
 
     private func transcribeOpenAI(file: URL, config: CompanionConfig) async throws -> String {
-        let provider = config.sttProvider == .custom ? LLMProvider.custom : .openai
-        let key = sttKey(config) ?? config.key(for: provider)
-        guard !key.isEmpty else { throw STTError.missingKey(provider == .custom ? "custom endpoint" : "OpenAI") }
-
-        let defaultBase = provider == .custom
-            ? (config.sttBaseURL.isEmpty ? config.customBaseURL : config.sttBaseURL)
-            : "https://api.openai.com/v1"
-        let base = defaultBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let model = config.sttModel.isEmpty ? (provider == .custom ? "whisper-1" : STTProvider.openai.defaultModel) : config.sttModel
-
-        guard let url = URL(string: "\(base)/audio/transcriptions") else {
-            throw STTError.badResponse("Invalid transcription endpoint \(base)")
+        let effectiveBase = config.sttBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !effectiveBase.isEmpty else {
+            throw STTError.unavailable("No Base URL set. Enter one in Voice → Dictation.")
         }
+        let key = config.sttAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if effectiveBase.contains("api.openai.com") && key.isEmpty {
+            throw STTError.missingKey("OpenAI (Dictation)")
+        }
+        let model = config.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else {
+            throw STTError.unavailable("No dictation model set. Open Voice → Dictation to fetch or enter a model ID.")
+        }
+        let url = try LLMClient.openAIEndpoint(baseURL: effectiveBase, suffix: "/audio/transcriptions")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
         let boundary = "chromie-\(UUID().uuidString)"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
@@ -448,18 +719,22 @@ final class SpeechInput: NSObject, ObservableObject {
     // MARK: - Parakeet (FluidAudio)
 
     private func transcribeParakeet(file: URL, config: CompanionConfig) async throws -> String {
-        let version: AsrModelVersion = config.sttModel.lowercased().contains("v2") ? .v2 : .v3
-        let directory = AsrModels.defaultCacheDirectory(for: version)
-        let models: AsrModels
-        if AsrModels.modelsExist(at: directory, version: version) {
-            models = try await AsrModels.load(from: directory, configuration: nil, version: version, encoderPrecision: .int8)
+        let version: AsrModelVersion = .v3
+        let manager: AsrManager
+        if let cached = cachedParakeetManager, cachedParakeetVersion == version {
+            manager = cached
         } else {
-            status = "Downloading Parakeet \(version) models…"
-            models = try await AsrModels.downloadAndLoad(version: version, encoderPrecision: .int8)
-            status = nil
+            let directory = AsrModels.defaultCacheDirectory(for: version)
+            guard AsrModels.modelsExist(at: directory, version: version) else {
+                throw STTError.unavailable("Parakeet model is not downloaded yet. Open Voice → Dictation to download it.")
+            }
+            let models = try await AsrModels.load(from: directory, configuration: nil, version: version, encoderPrecision: .int8)
+            let loaded = AsrManager(config: .default)
+            try await loaded.loadModels(models)
+            cachedParakeetManager = loaded
+            cachedParakeetVersion = version
+            manager = loaded
         }
-        let manager = AsrManager(config: .default)
-        try await manager.loadModels(models)
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let language = Language(rawValue: String((config.sttLanguage.isEmpty ? "en" : config.sttLanguage).prefix(2)))
         let result = try await manager.transcribe(file, decoderState: &state, language: language)
@@ -477,22 +752,10 @@ final class SpeechInput: NSObject, ObservableObject {
     }
 
     static func defaultWhisperModel() -> String? {
-        let fm = FileManager.default
-        var roots: [URL] = []
-        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            roots.append(support.appendingPathComponent("Chromie/Models", isDirectory: true))
-        }
-        roots.append(URL(fileURLWithPath: "/opt/homebrew/share/whisper-cpp/models", isDirectory: true))
-        for root in roots {
-            let contents = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-            if let match = contents.first(where: { $0.pathExtension == "bin" && $0.lastPathComponent.hasPrefix("ggml") }) {
-                return match.path
-            }
-        }
-        return nil
+        LocalSpeechModels.discoverWhisperModels().first?.path
     }
 
-    private func transcribeLocalWhisper(file: URL, config: CompanionConfig) throws -> String {
+    private func transcribeLocalWhisper(file: URL, config: CompanionConfig) async throws -> String {
         guard let binary = Self.findWhisperCLI() else {
             throw STTError.unavailable("whisper-cli not found. Install with `brew install whisper-cpp`.")
         }
@@ -500,41 +763,43 @@ final class SpeechInput: NSObject, ObservableObject {
             ? (Self.defaultWhisperModel() ?? "")
             : config.sttModel
         guard !model.isEmpty, FileManager.default.fileExists(atPath: model) else {
-            throw STTError.unavailable("No ggml Whisper model found. Set the Model path to a .bin file.")
+            throw STTError.unavailable("No ggml Whisper model found. Download or pick a .bin model in Voice → Dictation.")
         }
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("chromie-whisper-\(UUID().uuidString)")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: binary)
-        process.arguments = [
-            "-m", model, "-f", file.path, "-nt",
-            "-l", String((config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage).prefix(2)),
-            "-otxt", "-of", base.path,
-        ]
-        let pipe = Pipe()
-        process.standardError = pipe
-        process.standardOutput = pipe
-        try process.run()
-        process.waitUntilExit()
-        defer { try? FileManager.default.removeItem(at: base.appendingPathExtension("txt")) }
-        guard process.terminationStatus == 0 else {
-            let log = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            throw STTError.badResponse("whisper-cli failed: \(log.prefix(200))")
-        }
         let textURL = base.appendingPathExtension("txt")
-        return (try? String(contentsOf: textURL, encoding: .utf8)) ?? ""
+        let lang = String((config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage).prefix(2))
+
+        return try await Task.detached(priority: .userInitiated) {
+            defer { try? FileManager.default.removeItem(at: textURL) }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: binary)
+            process.arguments = [
+                "-m", model, "-f", file.path, "-nt",
+                "-l", lang,
+                "-otxt", "-of", base.path,
+            ]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            let outData = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            if process.terminationStatus != 0 {
+                let msg = String(data: outData, encoding: .utf8) ?? "whisper-cli failed"
+                throw STTError.badResponse(String(msg.prefix(240)))
+            }
+            return (try? String(contentsOf: textURL, encoding: .utf8)) ?? ""
+        }.value
     }
 
     // MARK: - Helpers
 
     private func sttKey(_ config: CompanionConfig) -> String? {
-        let override = Keychain.string(for: "stt") ?? ""
-        return override.isEmpty ? nil : override
+        let override = config.sttAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !override.isEmpty { return override }
+        let stored = Keychain.string(for: "stt") ?? ""
+        return stored.isEmpty ? nil : stored
     }
-
-    private func keychainKey(_ account: String) -> String? {
-        Keychain.string(for: account)
-    }
-
     private func validate(_ response: URLResponse, _ data: Data) throws {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200..<300).contains(http.statusCode) else {
