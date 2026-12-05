@@ -34,6 +34,7 @@ struct SettingsSection<Content: View>: View {
     var helpID: String? = nil
     var helpText: String? = nil
     var helpState: CompanionState? = nil
+    var trailing: AnyView? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -46,6 +47,8 @@ struct SettingsSection<Content: View>: View {
                 if let helpID, let helpText, let helpState {
                     InfoHelpBadge(id: helpID, text: helpText, state: helpState)
                 }
+                Spacer()
+                if let trailing { trailing }
             }
             content()
         }
@@ -82,6 +85,38 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @ObservedObject var state: CompanionState
+
+    private var addonsMenu: some View {
+        Menu {
+            ForEach(state.wowClients) { client in
+                Menu(client.name) {
+                    Button("Enable for all characters") {
+                        _ = try? AddonInstaller.enableForAllCharacters(client)
+                        state.addonNotice = "Enabled Chromie for \(client.name) characters."
+                    }
+                    Button("Reinstall") { state.installAddon(client) }
+                    if AddonInstaller.version(inAddon: client.addonURL) != nil {
+                        Divider()
+                        Button("Remove…", role: .destructive) {
+                            state.pendingAddonRemoval = client
+                        }
+                    }
+                }
+            }
+            if state.wowClients.isEmpty {
+                Button("No clients detected") {}.disabled(true)
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: Chrome.iconFontSize, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Add-on actions")
+    }
 
     private var accentSupportNote: String {
         switch state.config.ttsProvider {
@@ -728,7 +763,8 @@ struct SettingsView: View {
                             title: "Add-ons",
                             helpID: "wowAddons",
                             helpText: "Installs the Chromie addon (chat tab, /ask, /way) into detected WoW clients and enables it per character. Removal only touches this addon; chat history stays in ~/Library/Application Support/Chromie.",
-                            helpState: state
+                            helpState: state,
+                            trailing: AnyView(addonsMenu)
                         ) {
                             HStack(spacing: 6) {
                                 Text("Bundled addon: Chromie \(AddonInstaller.bundledVersion() ?? "not bundled")")
@@ -740,35 +776,6 @@ struct SettingsView: View {
                                     .buttonStyle(.plain)
                                     .foregroundColor(Chrome.gold)
 
-                                Menu {
-                                    ForEach(state.wowClients) { client in
-                                        Menu(client.name) {
-                                            Button("Enable for all characters") {
-                                                _ = try? AddonInstaller.enableForAllCharacters(client)
-                                                state.addonNotice = "Enabled Chromie for \(client.name) characters."
-                                            }
-                                            Button("Reinstall") { state.installAddon(client) }
-                                            if AddonInstaller.version(inAddon: client.addonURL) != nil {
-                                                Divider()
-                                                Button("Remove…", role: .destructive) {
-                                                    state.pendingAddonRemoval = client
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if state.wowClients.isEmpty {
-                                        Button("No clients detected") {}.disabled(true)
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.system(size: Chrome.iconFontSize, weight: .medium))
-                                        .foregroundColor(.secondary)
-                                        .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
-                                        .contentShape(Rectangle())
-                                }
-                                .menuStyle(.borderlessButton)
-                                .fixedSize()
-                                .help("Add-on actions")
                             }
 
                             if state.wowClients.isEmpty {
