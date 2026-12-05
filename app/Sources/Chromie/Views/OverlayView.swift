@@ -594,6 +594,15 @@ struct OverlayView: View {
             .background(Color.black.opacity(0.3))
         }
 
+        if let status = state.voiceStatus {
+            Text(status)
+                .font(.caption2)
+                .foregroundColor(status.hasSuffix("…") ? Chrome.arcane : .orange)
+                .lineLimit(2)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+        }
+
         HStack(spacing: 6) {
             Button {
                 state.snapScreenshot()
@@ -603,6 +612,15 @@ struct OverlayView: View {
             }
             .buttonStyle(.plain)
             .help("Snap WoW window (or region)")
+
+            Button {
+                state.toggleVoiceInput()
+            } label: {
+                Image(systemName: state.isRecordingVoice ? "stop.circle.fill" : "mic.fill")
+                    .foregroundColor(state.isRecordingVoice ? .red : Chrome.gold)
+            }
+            .buttonStyle(.plain)
+            .help(state.isRecordingVoice ? "Stop and transcribe" : "Ask by voice (\(state.config.sttProvider.rawValue))")
 
             TextField(
                 "",

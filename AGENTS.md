@@ -57,6 +57,7 @@ No test target yet; adding one under `app/Tests/ChromieTests` is welcome (pure p
 - **Never** move the repo root: `Bespoke` is symlinked into WoW's `Interface/AddOns` and users symlink `Chromie` the same way (`scripts/install-addon.sh`).
 - Addon folder name must equal the TOC name (`Addon/Chromie/Chromie.toc`).
 - Keep `Chrome.*` design tokens for all chrome: header height 40, row height 32, icon frame 24, h-padding 12. Don't reintroduce raw `.cyan` accents; use `Chrome.gold` (interactive) and `Chrome.arcane` (links/coords).
+- Voice input: `SpeechInput.swift` records 16 kHz mono WAV with `AVAudioRecorder`, then transcribes via `STTProvider` (`.apple` SFSpeech, `.gemini` inline audio, `.openai`/`.custom` multipart `/audio/transcriptions`). Mic + Speech permission strings live in `Info.plist.template`; never hardcode keys (keychain `stt` override + provider keys).
 - Secrets: API keys go through `Keychain.swift`; `CompanionConfig.save()` must strip keys from the `providerProfiles` JSON.
 - SavedVariables contract: `ChromieDB.lastAsk = { question, context, quests, time }`, `ChromieDB.character = { name, realm, level, class, classFile, race, faction, zone, sex, quests }`. Changing either requires updating `MemoryStore` parsing.
 - Plain-text chat input is a `ChatEdit_SendText` wrapper; always let text starting with `/` through unchanged.

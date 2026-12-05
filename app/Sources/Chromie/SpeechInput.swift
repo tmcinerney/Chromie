@@ -1,0 +1,266 @@
+import AVFoundation
+import Foundation
+import Speech
+
+enum STTProvider: String, CaseIterable, Identifiable {
+    case apple = "Apple (on-device)"
+    case gemini = "Google Gemini"
+    case openai = "OpenAI"
+    case custom = "Custom (OpenAI-compatible)"
+
+    var id: String { rawValue }
+
+    var defaultModel: String {
+        switch self {
+        case .apple: return ""
+        case .gemini: return "gemini-2.0-flash"
+        case .openai: return "whisper-1"
+        case .custom: return "whisper-1"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .apple:
+            return "Uses the macOS Speech framework. Free, offline (when the locale supports on-device recognition), no API key. Needs Microphone + Speech Recognition permission."
+        case .gemini:
+            return "Records a WAV clip and sends it to Gemini as inline audio. Reuses your Gemini API key (Voice tab override wins)."
+        case .openai:
+            return "Uploads the clip to /audio/transcriptions (Whisper-compatible). Reuses your OpenAI key."
+        case .custom:
+            return "Any OpenAI-compatible /audio/transcriptions endpoint (Bifrost, llama.cpp server, vLLM)."
+        }
+    }
+}
+
+/// Records a short WAV clip and transcribes it with the configured provider.
+@MainActor
+final class SpeechInput: NSObject, ObservableObject {
+    @Published var isRecording = false
+    @Published var status: String?
+
+    var onTranscript: ((String) -> Void)?
+
+    private var recorder: AVAudioRecorder?
+    private var fileURL: URL?
+
+    func toggle(config: CompanionConfig) {
+        if isRecording {
+            finishRecording(config: config)
+        } else {
+            Task { await start(config: config) }
+        }
+    }
+
+    private func start(config: CompanionConfig) async {
+        status = nil
+        let granted = await withCheckedContinuation { continuation in
+            AVCaptureDevice.requestAccess(for: .audio) { continuation.resume(returning: $0) }
+        }
+        guard granted else {
+            status = "Microphone access denied (System Settings → Privacy & Security → Microphone)."
+            return
+        }
+
+        if config.sttProvider == .apple {
+            let speechGranted = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
+            }
+            guard speechGranted else {
+                status = "Speech Recognition access denied (System Settings → Privacy & Security → Speech Recognition)."
+                return
+            }
+        }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chromie-input-\(UUID().uuidString).wav")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        do {
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.prepareToRecord()
+            recorder.record()
+            self.recorder = recorder
+            self.fileURL = url
+            self.isRecording = true
+            self.status = "Listening…"
+        } catch {
+            status = "Recorder error: \(error.localizedDescription)"
+        }
+    }
+
+    private func finishRecording(config: CompanionConfig) {
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        guard let url = fileURL else { return }
+        fileURL = nil
+        status = "Transcribing…"
+
+        Task {
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                let text = try await transcribe(file: url, config: config)
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                status = clean.isEmpty ? "No speech detected." : nil
+                if !clean.isEmpty { onTranscript?(clean) }
+            } catch {
+                status = "Transcription failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func transcribe(file: URL, config: CompanionConfig) async throws -> String {
+        switch config.sttProvider {
+        case .apple:
+            return try await transcribeApple(file: file, language: config.sttLanguage)
+        case .gemini:
+            return try await transcribeGemini(file: file, config: config)
+        case .openai, .custom:
+            return try await transcribeOpenAI(file: file, config: config)
+        }
+    }
+
+    // MARK: - Apple
+
+    private func transcribeApple(file: URL, language: String) async throws -> String {
+        let locale = Locale(identifier: language.isEmpty ? "en-US" : language)
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+            throw STTError.unavailable("Speech recognition unavailable for \(locale.identifier)")
+        }
+        let request = SFSpeechURLRecognitionRequest(url: file)
+        request.shouldReportPartialResults = false
+        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            var finished = false
+            recognizer.recognitionTask(with: request) { result, error in
+                if finished { return }
+                if let error {
+                    finished = true
+                    continuation.resume(throwing: error)
+                } else if let result, result.isFinal {
+                    finished = true
+                    continuation.resume(returning: result.bestTranscription.formattedString)
+                }
+            }
+        }
+    }
+
+    // MARK: - Gemini (inline audio)
+
+    private func transcribeGemini(file: URL, config: CompanionConfig) async throws -> String {
+        let key = sttKey(config) ?? keychainKey("llm.gemini") ?? keychainKey("llm.\(config.provider.rawValue)") ?? ""
+        guard !key.isEmpty else { throw STTError.missingKey("Gemini") }
+        let model = config.sttModel.isEmpty ? STTProvider.gemini.defaultModel : config.sttModel
+        let data = try Data(contentsOf: file)
+
+        var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(key)")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let body: [String: Any] = [
+            "contents": [[
+                "parts": [
+                    ["text": "Transcribe this audio verbatim. Reply with only the transcript, no commentary."],
+                    ["inline_data": ["mime_type": "audio/wav", "data": data.base64EncodedString()]],
+                ],
+            ]],
+            "generationConfig": ["temperature": 0],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        try validate(response, responseData)
+        guard let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any],
+              let candidates = json["candidates"] as? [[String: Any]],
+              let parts = (candidates.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]] else {
+            throw STTError.badResponse("Gemini returned no candidates")
+        }
+        return parts.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - OpenAI-compatible
+
+    private func transcribeOpenAI(file: URL, config: CompanionConfig) async throws -> String {
+        let provider = config.sttProvider == .custom ? LLMProvider.custom : .openai
+        let key = sttKey(config) ?? keychainKey("llm.\(provider.rawValue)") ?? ""
+        guard !key.isEmpty else { throw STTError.missingKey(provider == .custom ? "custom endpoint" : "OpenAI") }
+
+        let defaultBase = provider == .custom
+            ? (config.sttBaseURL.isEmpty ? config.customBaseURL : config.sttBaseURL)
+            : "https://api.openai.com/v1"
+        let base = defaultBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let model = config.sttModel.isEmpty ? (provider == .custom ? "whisper-1" : STTProvider.openai.defaultModel) : config.sttModel
+
+        var request = URLRequest(url: URL(string: "\(base)/audio/transcriptions")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let boundary = "chromie-\(UUID().uuidString)"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        let audio = try Data(contentsOf: file)
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(value)\r\n".data(using: .utf8)!)
+        }
+        field("model", model)
+        if !config.sttLanguage.isEmpty { field("language", String(config.sttLanguage.prefix(2))) }
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
+        body.append(audio)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        request.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validate(response, data)
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let text = json["text"] as? String {
+            return text
+        }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    // MARK: - Helpers
+
+    private func sttKey(_ config: CompanionConfig) -> String? {
+        let override = Keychain.string(for: "stt") ?? ""
+        return override.isEmpty ? nil : override
+    }
+
+    private func keychainKey(_ account: String) -> String? {
+        Keychain.string(for: account)
+    }
+
+    private func validate(_ response: URLResponse, _ data: Data) throws {
+        guard let http = response as? HTTPURLResponse else { return }
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? "unknown error"
+            throw STTError.http(http.statusCode, String(text.prefix(300)))
+        }
+    }
+}
+
+enum STTError: LocalizedError {
+    case unavailable(String)
+    case missingKey(String)
+    case http(Int, String)
+    case badResponse(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable(let m), .badResponse(let m): return m
+        case .missingKey(let p): return "No API key configured for \(p) voice input."
+        case .http(let code, let body): return "HTTP \(code): \(body)"
+        }
+    }
+}

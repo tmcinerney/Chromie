@@ -24,6 +24,10 @@
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Chromie records a short voice clip so you can ask a question without typing.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Chromie transcribes your voice question on-device when Apple Speech is selected.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Chromie captures your World of Warcraft window to read in-game questions and screenshots.</string>
 </dict>

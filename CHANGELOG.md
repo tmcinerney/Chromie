@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4 — 2026-12-04
+
+- Voice input: mic button in the composer with Apple Speech (on-device), Gemini inline-audio transcription, and OpenAI-compatible `/audio/transcriptions`; auto-send option; Voice tab section with provider/model/language/key override.
+- Microphone and Speech Recognition usage strings added; keys stored in the login keychain.
+
 ## 0.1.2 — 2026-12-04
 
 - Bronze/arcane theme: gold chrome for controls, arcane blue for links and coordinates; Ask button no longer uses the system blue accent.

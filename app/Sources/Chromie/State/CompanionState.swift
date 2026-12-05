@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import SwiftUI
 
 struct SlashCommandItem: Identifiable {
@@ -35,6 +36,8 @@ final class CompanionState: ObservableObject {
     @Published var showSettings: Bool = false
     @Published var isPinnedVisible: Bool = false
     @Published var isCollapsed: Bool = false
+    @Published var isRecordingVoice: Bool = false
+    @Published var voiceStatus: String?
     @Published var focusedEntryIndex: Int = -1
     @Published var activeHelpID: String?
     @Published var isHoveringOverlay: Bool = false
@@ -108,6 +111,19 @@ final class CompanionState: ObservableObject {
 
     init() {
         LegacyMigration.runIfNeeded()
+        speechInput.$isRecording
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.isRecordingVoice = $0 }
+            .store(in: &speechCancellables)
+        speechInput.$status
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.voiceStatus = $0 }
+            .store(in: &speechCancellables)
+        speechInput.onTranscript = { [weak self] text in
+            guard let self else { return }
+            self.draftQuestion = text
+            if self.config.sttAutoSend { self.sendDraft() }
+        }
         let mem = MemoryStore.load()
         self.sessions = mem.sessions
         self.activeSessionID = mem.activeSessionID ?? mem.sessions.first?.id ?? UUID()
@@ -289,6 +305,14 @@ final class CompanionState: ObservableObject {
     }
 
     private var expandedHeight: CGFloat?
+    let speechInput = SpeechInput()
+    private var speechCancellables = Set<AnyCancellable>()
+
+    func toggleVoiceInput() {
+        Task { @MainActor in
+            speechInput.toggle(config: config)
+        }
+    }
 
     func toggleCollapsed() {
         guard let panel else {

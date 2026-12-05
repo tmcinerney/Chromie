@@ -192,6 +192,12 @@ struct CompanionConfig {
     var ttsPitchCents: Double
     var ttsSpeed: Double
     var ttsAccent: TTSAccent
+    var sttProvider: STTProvider
+    var sttModel: String
+    var sttBaseURL: String
+    var sttAPIKey: String
+    var sttAutoSend: Bool
+    var sttLanguage: String
 
     var apiKey: String {
         get {
@@ -336,7 +342,13 @@ struct CompanionConfig {
             ttsStyle: d.string(forKey: "ttsStyle") ?? "",
             ttsPitchCents: d.object(forKey: "ttsPitchCents") != nil ? d.double(forKey: "ttsPitchCents") : 0.0,
             ttsSpeed: d.object(forKey: "ttsSpeed") != nil ? d.double(forKey: "ttsSpeed") : 1.0,
-            ttsAccent: ttsAcc
+            ttsAccent: ttsAcc,
+            sttProvider: STTProvider(rawValue: d.string(forKey: "sttProvider") ?? "") ?? .apple,
+            sttModel: d.string(forKey: "sttModel") ?? "",
+            sttBaseURL: d.string(forKey: "sttBaseURL") ?? "",
+            sttAPIKey: Keychain.string(for: "stt") ?? d.string(forKey: "sttAPIKey") ?? "",
+            sttAutoSend: d.object(forKey: "sttAutoSend") != nil ? d.bool(forKey: "sttAutoSend") : false,
+            sttLanguage: d.string(forKey: "sttLanguage") ?? "en-US"
         )
     }
 
@@ -376,6 +388,13 @@ struct CompanionConfig {
         d.set(ttsPitchCents, forKey: "ttsPitchCents")
         d.set(ttsSpeed, forKey: "ttsSpeed")
         d.set(ttsAccent.rawValue, forKey: "ttsAccent")
+        d.set(sttProvider.rawValue, forKey: "sttProvider")
+        d.set(sttModel, forKey: "sttModel")
+        d.set(sttBaseURL, forKey: "sttBaseURL")
+        Keychain.set(sttAPIKey, for: "stt")
+        d.removeObject(forKey: "sttAPIKey")
+        d.set(sttAutoSend, forKey: "sttAutoSend")
+        d.set(sttLanguage, forKey: "sttLanguage")
     }
 }
 

@@ -589,6 +589,76 @@ struct SettingsView: View {
                 }
                     }
 
+                    if state.settingsTab == .voice {
+                        SettingsSection(title: "Voice Input (Speech to Text)") {
+                            HStack {
+                                Text("Provider")
+                                    .font(.callout)
+                                Spacer()
+                                Picker("STT Provider", selection: $state.config.sttProvider) {
+                                    ForEach(STTProvider.allCases) { p in
+                                        Text(p.rawValue).tag(p)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 230)
+                            }
+
+                            Text(state.config.sttProvider.help)
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.55))
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack {
+                                Toggle("Send as soon as transcription finishes", isOn: $state.config.sttAutoSend)
+                                    .font(.callout)
+                                Spacer()
+                            }
+
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Language (BCP-47)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    TextField("en-US", text: $state.config.sttLanguage)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Model (blank = \(state.config.sttProvider.defaultModel.isEmpty ? "provider default" : state.config.sttProvider.defaultModel))")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    TextField(state.config.sttProvider.defaultModel, text: $state.config.sttModel)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                            }
+
+                            if state.config.sttProvider == .custom {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Base URL (blank = Chat Inference Custom URL)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    TextField("https://bifrost.example.com/v1", text: $state.config.sttBaseURL)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                            }
+
+                            if state.config.sttProvider == .custom || state.config.sttProvider == .gemini || state.config.sttProvider == .openai {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("API Key (blank = reuse provider key)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    SecureField("Optional API key override...", text: $state.config.sttAPIKey)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                            }
+
+                            Text("Tip: the mic button next to the Ask bar starts/stops recording. Apple Speech is free and on-device; Gemini accepts WAV inline; OpenAI-compatible endpoints use /audio/transcriptions.")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
                     if state.settingsTab == .hud {
                         SettingsSection(title: "Overlay") {
                     VStack(alignment: .leading, spacing: 4) {

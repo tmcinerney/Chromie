@@ -23,6 +23,7 @@ Works with **World of Warcraft: Forever (1.60.1, `_forever_`)** out of the box, 
 - **Clickable waypoints** — any `(45.2, 68.9)` in an answer becomes an inline chip; clicking copies `/way 45.2 68.9` for paste in game.
 - **Streaming Markdown answers** with inline images, code blocks, and per-answer read-aloud.
 - **Voice output** via Gemini/OpenAI-compatible TTS, with voice browser, speed/pitch, and auto-speak.
+- **Voice input (speech to text)** — mic button in the Ask bar using Apple Speech (free, on-device), Google Gemini inline audio, or any OpenAI-compatible `/audio/transcriptions` endpoint. Optional auto-send after transcription.
 - **Any model** — Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible endpoint (LM Studio, llama.cpp, vLLM).
 - **Local tools** — quest/NPC/item lookups over your installed QuestieDB, plus your SavedVariables snapshot.
 - **Overlay ergonomics** — Cmd+Shift+B show/hide, Cmd+Shift+L click-through, font scaling, opacity, minimal in-game HUD, optional hide when WoW isn't focused.
