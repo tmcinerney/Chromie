@@ -201,6 +201,7 @@ struct CompanionConfig {
     var sttAutoSend: Bool
     var sttLanguage: String
     var allowChatLogAsks: Bool
+    var sttCleanup: Bool
 
     var apiKey: String {
         get {
@@ -367,7 +368,8 @@ struct CompanionConfig {
             sttAPIKey: Keychain.string(for: "stt") ?? d.string(forKey: "sttAPIKey") ?? "",
             sttAutoSend: d.object(forKey: "sttAutoSend") != nil ? d.bool(forKey: "sttAutoSend") : false,
             sttLanguage: d.string(forKey: "sttLanguage") ?? "en-US",
-            allowChatLogAsks: d.object(forKey: "allowChatLogAsks") != nil ? d.bool(forKey: "allowChatLogAsks") : false
+            allowChatLogAsks: d.object(forKey: "allowChatLogAsks") != nil ? d.bool(forKey: "allowChatLogAsks") : false,
+            sttCleanup: d.object(forKey: "sttCleanup") != nil ? d.bool(forKey: "sttCleanup") : true
         )
     }
 
@@ -415,6 +417,7 @@ struct CompanionConfig {
         d.set(sttAutoSend, forKey: "sttAutoSend")
         d.set(sttLanguage, forKey: "sttLanguage")
         d.set(allowChatLogAsks, forKey: "allowChatLogAsks")
+        d.set(sttCleanup, forKey: "sttCleanup")
     }
 }
 

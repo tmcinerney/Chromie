@@ -4,13 +4,16 @@ import Foundation
 final class HotkeyManager {
     private var toggleOverlayRef: EventHotKeyRef?
     private var toggleLockRef: EventHotKeyRef?
+    private var toggleVoiceRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
     private let onToggleOverlay: () -> Void
     private let onToggleLock: () -> Void
+    private let onToggleVoice: () -> Void
 
-    init(onToggleOverlay: @escaping () -> Void, onToggleLock: @escaping () -> Void) {
+    init(onToggleOverlay: @escaping () -> Void, onToggleLock: @escaping () -> Void, onToggleVoice: @escaping () -> Void) {
         self.onToggleOverlay = onToggleOverlay
         self.onToggleLock = onToggleLock
+        self.onToggleVoice = onToggleVoice
     }
 
     deinit {
@@ -44,6 +47,8 @@ final class HotkeyManager {
                         manager.onToggleOverlay()
                     } else if hotKeyID.id == 2 {
                         manager.onToggleLock()
+                    } else if hotKeyID.id == 3 {
+                        manager.onToggleVoice()
                     }
                 }
                 return noErr
@@ -64,6 +69,16 @@ final class HotkeyManager {
             GetApplicationEventTarget(),
             0,
             &toggleOverlayRef
+        )
+
+        let voiceID = EventHotKeyID(signature: OSType(0x4253504B), id: 3) // 'BSPK' 3: Cmd+Shift+M
+        RegisterEventHotKey(
+            UInt32(kVK_ANSI_M),
+            UInt32(cmdKey | shiftKey),
+            voiceID,
+            GetApplicationEventTarget(),
+            0,
+            &toggleVoiceRef
         )
 
         let lockID = EventHotKeyID(signature: OSType(0x4253504B), id: 2) // 'BSPK' 2: Cmd+Shift+L

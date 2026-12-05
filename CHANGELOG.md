@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14 — 2026-09-05
+
+- Voice input: Apple Speech now streams partial transcripts into the Ask field as you speak; clips under 0.35s or below the loudness floor are rejected before a model can hallucinate text; Gemini prompt returns NO_SPEECH on silence; optional filler/repetition cleanup.
+- Mic can be toggled with ⌘⇧M (global) or the mic button; the transcript lands in the field for review unless "Send as soon as transcription finishes" is on.
+- TTS: realtime sessions get an explicit text-to-speech-reader framing so Gemini Live reads the reply instead of answering it; accent support is documented per provider.
+
 ## 0.1.13 — 2026-09-05
 
 - Waypoint pills: parentheses are consumed (no stray "(" around a pill), restyled as arcane-blue capsules with a gold pin instead of solid gold, and "Copied /way …" feedback is scoped to the entry that was clicked.

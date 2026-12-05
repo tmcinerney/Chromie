@@ -83,6 +83,23 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @ObservedObject var state: CompanionState
 
+    private var accentSupportNote: String {
+        switch state.config.ttsProvider {
+        case .system:
+            return state.config.ttsVoice.isEmpty
+                ? "Accent picks a matching macOS voice."
+                : "An explicit macOS voice is selected, so it wins over the accent. Clear the voice to let accent choose."
+        case .gemini:
+            return "Accent is sent as the Gemini speech language code."
+        case .geminiLive:
+            return "Accent is sent as the Gemini Live speech language code."
+        case .realtime:
+            return "Accent is best-effort: gateways may ignore it. For exact locale delivery use Gemini Live (direct)."
+        case .openai, .custom:
+            return "OpenAI-compatible speech has no accent parameter; pick a voice with the delivery you want."
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
@@ -643,8 +660,12 @@ struct SettingsView: View {
                             HStack {
                                 Toggle("Send as soon as transcription finishes", isOn: $state.config.sttAutoSend)
                                     .font(.callout)
+                                    .help("Off: the transcript appears in the Ask field so you can edit it. On: it is sent immediately.")
                                 Spacer()
                             }
+
+                            Toggle("Remove filler words (um, uh, repeated words)", isOn: $state.config.sttCleanup)
+                                .font(.callout)
 
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 4) {

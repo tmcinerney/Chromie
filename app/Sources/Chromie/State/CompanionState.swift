@@ -124,10 +124,17 @@ final class CompanionState: ObservableObject {
             .sink { [weak self] in self?.voiceStatus = $0 }
             .store(in: &speechCancellables)
         wowClients = AddonInstaller.detectedClients()
+        speechInput.onPartial = { [weak self] text in
+            self?.draftQuestion = text
+        }
         speechInput.onTranscript = { [weak self] text in
             guard let self else { return }
             self.draftQuestion = text
-            if self.config.sttAutoSend { self.sendDraft() }
+            if self.config.sttAutoSend {
+                self.sendDraft()
+            } else {
+                self.voiceStatus = "Transcribed — review, then press Ask."
+            }
         }
         let mem = MemoryStore.load()
         self.sessions = mem.sessions
@@ -146,7 +153,8 @@ final class CompanionState: ObservableObject {
         startWatcher()
         let hk = HotkeyManager(
             onToggleOverlay: { [weak self] in self?.toggleOverlay() },
-            onToggleLock: { [weak self] in self?.toggleClickThrough() }
+            onToggleLock: { [weak self] in self?.toggleClickThrough() },
+            onToggleVoice: { [weak self] in self?.toggleVoiceInput() }
         )
         hk.register()
         hotkeyManager = hk

@@ -63,13 +63,43 @@ final class SpeechInput: NSObject, ObservableObject {
     @Published var status: String?
 
     var onTranscript: ((String) -> Void)?
+    var onPartial: ((String) -> Void)?
 
     private var recorder: AVAudioRecorder?
     private var fileURL: URL?
+    private var audioEngine: AVAudioEngine?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var latestPartial: String = ""
+    private var streamingFinalPending = false
+
+    static func cleanup(_ raw: String, removeFillers: Bool) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return s }
+        if removeFillers {
+            let filler = "\\b(?:um+|uh+|erm?|ah+|hmm+|mhm|you know|I mean)\\b[,.]?"
+            if let r = try? NSRegularExpression(pattern: filler, options: [.caseInsensitive]) {
+                s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
+            }
+            // collapse immediate word repetitions ("the the", "we we")
+            if let r = try? NSRegularExpression(pattern: "\\b(\\w+)(?:\\s+\\1\\b)+", options: [.caseInsensitive]) {
+                s = r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+            }
+        }
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = s.first { s = String(first).uppercased() + s.dropFirst() }
+        if let last = s.last, !".!?".contains(last) { s += "." }
+        return s
+    }
 
     func toggle(config: CompanionConfig) {
         if isRecording {
-            finishRecording(config: config)
+            if config.sttProvider == .apple, audioEngine != nil {
+                stopAppleStreaming(emit: true, config: config)
+            } else {
+                finishRecording(config: config)
+            }
         } else {
             Task { await start(config: config) }
         }
@@ -95,6 +125,11 @@ final class SpeechInput: NSObject, ObservableObject {
             }
         }
 
+        if config.sttProvider == .apple {
+            startAppleStreaming(config: config)
+            return
+        }
+
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("chromie-input-\(UUID().uuidString).wav")
         let settings: [String: Any] = [
@@ -118,6 +153,80 @@ final class SpeechInput: NSObject, ObservableObject {
         }
     }
 
+    private func startAppleStreaming(config: CompanionConfig) {
+        let locale = Locale(identifier: config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage)
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+            status = "Speech recognition unavailable for \(locale.identifier)."
+            return
+        }
+        do {
+            let engine = AVAudioEngine()
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.shouldReportPartialResults = true
+            if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                request.append(buffer)
+            }
+            engine.prepare()
+            try engine.start()
+
+            latestPartial = ""
+            streamingFinalPending = false
+            recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let result {
+                        let text = result.bestTranscription.formattedString
+                        self.latestPartial = text
+                        if !text.isEmpty {
+                            self.onPartial?(Self.cleanup(text, removeFillers: config.sttCleanup))
+                        }
+                        if result.isFinal {
+                            self.finishStreaming(emit: true, config: config)
+                        }
+                    }
+                    if error != nil, !self.latestPartial.isEmpty {
+                        self.finishStreaming(emit: true, config: config)
+                    }
+                }
+            }
+            audioEngine = engine
+            recognitionRequest = request
+            isRecording = true
+            status = "Listening…"
+        } catch {
+            status = "Microphone error: \(error.localizedDescription)"
+        }
+    }
+
+    private func stopAppleStreaming(emit: Bool, config: CompanionConfig) {
+        audioEngine?.stop()
+        if let input = audioEngine?.inputNode {
+            input.removeTap(onBus: 0)
+        }
+        recognitionRequest?.endAudio()
+        audioEngine = nil
+        recognitionRequest = nil
+        isRecording = false
+        if emit { finishStreaming(emit: true, config: config) }
+    }
+
+    private func finishStreaming(emit: Bool, config: CompanionConfig) {
+        guard emit else { return }
+        let text = Self.cleanup(latestPartial, removeFillers: config.sttCleanup)
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        latestPartial = ""
+        if text.isEmpty {
+            status = "No speech detected."
+        } else {
+            status = nil
+            onTranscript?(text)
+        }
+    }
+
     private func finishRecording(config: CompanionConfig) {
         recorder?.stop()
         recorder = nil
@@ -130,7 +239,7 @@ final class SpeechInput: NSObject, ObservableObject {
             defer { try? FileManager.default.removeItem(at: url) }
             do {
                 let text = try await transcribe(file: url, config: config)
-                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let clean = Self.cleanup(text, removeFillers: config.sttCleanup)
                 status = clean.isEmpty ? "No speech detected." : nil
                 if !clean.isEmpty { onTranscript?(clean) }
             } catch {
@@ -139,7 +248,25 @@ final class SpeechInput: NSObject, ObservableObject {
         }
     }
 
+    /// Rejects very short or silent clips before they reach a model that would
+    /// otherwise hallucinate a transcript from noise.
+    private static func hasAudibleSpeech(_ url: URL) -> Bool {
+        guard let file = try? AVAudioFile(forReading: url) else { return false }
+        let frames = AVAudioFrameCount(file.length)
+        guard frames > 0 else { return false }
+        let duration = Double(frames) / file.fileFormat.sampleRate
+        guard duration >= 0.35 else { return false }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
+              (try? file.read(into: buffer)) != nil,
+              let channel = buffer.floatChannelData?[0] else { return false }
+        var sum: Float = 0
+        for i in 0..<Int(buffer.frameLength) { sum += channel[i] * channel[i] }
+        let rms = sqrt(sum / Float(max(1, buffer.frameLength)))
+        return rms > 0.0035
+    }
+
     private func transcribe(file: URL, config: CompanionConfig) async throws -> String {
+        guard Self.hasAudibleSpeech(file) else { throw STTError.badResponse("No speech detected.") }
         switch config.sttProvider {
         case .apple:
             return try await transcribeApple(file: file, language: config.sttLanguage)
@@ -195,7 +322,7 @@ final class SpeechInput: NSObject, ObservableObject {
         let body: [String: Any] = [
             "contents": [[
                 "parts": [
-                    ["text": "Transcribe this audio verbatim. Reply with only the transcript, no commentary."],
+                    ["text": "Transcribe this audio verbatim. Reply with only the transcript, no commentary. If there is no clear speech, reply exactly NO_SPEECH."],
                     ["inline_data": ["mime_type": "audio/wav", "data": data.base64EncodedString()]],
                 ],
             ]],
@@ -210,7 +337,8 @@ final class SpeechInput: NSObject, ObservableObject {
               let parts = (candidates.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]] else {
             throw STTError.badResponse("Gemini returned no candidates")
         }
-        return parts.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = parts.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.caseInsensitiveCompare("NO_SPEECH") == .orderedSame ? "" : text
     }
 
     // MARK: - OpenAI-compatible

@@ -56,7 +56,7 @@ enum TTSProvider: String, CaseIterable, Identifiable, Codable {
         case .geminiLive:
             return "Gemini Live over a direct WebSocket (BidiGenerateContent). Streams audio as it is generated; needs a Gemini API key, not a gateway."
         case .realtime:
-            return "OpenAI-Realtime-shaped WebSocket through your gateway (Bifrost/Azure/Nova Sonic/Gemini via gateway). Model is provider/model, e.g. gemini/gemini-4-live."
+            return "OpenAI-Realtime-shaped WebSocket through your gateway (Bifrost/Azure/Nova Sonic/Gemini via gateway). Model is provider/model, e.g. gemini/gemini-4-live. Gemini Live is conversational by design: it may answer instead of reading, and accent support depends on the gateway. Use Gemini (HTTP) when exact verbatim narration matters."
         case .custom:
             return "Any OpenAI-compatible /audio/speech endpoint (Bifrost, Kokoro, Piper, LM Studio bridges)."
         }
@@ -544,9 +544,12 @@ final class RealtimeTTSEngine: TTSEngine {
             : config.companionName.trimmingCharacters(in: .whitespacesAndNewlines)
         let style = config.ttsStyle.trimmingCharacters(in: .whitespacesAndNewlines)
         let accentNote = config.ttsAccent.localeCode.isEmpty ? "" : " Accent: \(config.ttsAccent.rawValue)."
+        // Gemini Live / realtime models are conversational: without an explicit
+        // reader framing they answer the text instead of reading it aloud.
+        let reader = "You are a text-to-speech reader. Read the user's text aloud exactly as written. Never answer it, never paraphrase, never add commentary."
         let instruction = style.isEmpty
-            ? "Speak verbatim as \(persona).\(accentNote)"
-            : "Delivery: \(style).\(accentNote) Speak verbatim."
+            ? "\(reader) Speaker: \(persona).\(accentNote)"
+            : "\(reader) Delivery: \(style).\(accentNote)"
 
         if isBidiGemini {
             try await sendGeminiBidiSetup(ws: ws, text: text, model: model, voice: voice, localeCode: config.ttsAccent.localeCode, instruction: instruction)
@@ -651,7 +654,7 @@ final class RealtimeTTSEngine: TTSEngine {
             "item": [
                 "type": "message",
                 "role": "user",
-                "content": [["type": "input_text", "text": text]]
+                "content": [["type": "input_text", "text": "Read this aloud exactly, do not answer it:\n\(text)"]]
             ]
         ])
         try await sendJSON(ws, [
