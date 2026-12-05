@@ -296,35 +296,22 @@ final class CompanionState: ObservableObject {
             return
         }
         let collapsedHeight = Chrome.headerHeight + 1
-        let target: CGFloat
-
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { isCollapsed.toggle() }
 
-        if isCollapsed {
-            expandedHeight = max(panel.frame.height, 280)
-            panel.minSize.height = collapsedHeight
-            target = collapsedHeight
-        } else {
-            panel.minSize.height = 280
-            target = max(expandedHeight ?? 490, 280)
-        }
+        // Resize instantly: animating an NSPanel while SwiftUI swaps its content
+        // produced a visible pre-jump. The content swap is the animation.
+        let target = isCollapsed ? collapsedHeight : max(expandedHeight ?? 490, 280)
+        if !isCollapsed { expandedHeight = nil } else { expandedHeight = max(panel.frame.height, 280) }
 
-        let frame = NSRect(
-            x: panel.frame.minX,
-            y: panel.frame.maxY - target,
-            width: panel.frame.width,
-            height: target
-        )
+        panel.minSize.height = isCollapsed ? collapsedHeight : 280
         FloatingPanel.suppressFrameSave = true
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.16
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().setFrame(frame, display: true)
-        }, completionHandler: {
-            FloatingPanel.suppressFrameSave = false
-        })
+        var frame = panel.frame
+        frame.origin.y = frame.maxY - target
+        frame.size.height = target
+        panel.setFrame(frame, display: true)
+        FloatingPanel.suppressFrameSave = false
     }
 
     func toggleOverlay() {

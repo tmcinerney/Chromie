@@ -300,6 +300,9 @@ function Companion.OnLogin()
     pcall(ns.GetChromieChatFrame, true)
     pcall(InstallFrameFocusHook)
     pcall(InstallChatInputHook)
+    if ns.chatInputHooked then
+        ns.Print("Chat input ready. Type here to ask, or /ask, /next, /dun.")
+    end
     if ChromieDB and ChromieDB.chatLog and LoggingChat and not LoggingChat() then
         LoggingChat(true)
     end

@@ -71,20 +71,12 @@ The SavedVariables path is the reliable one; the pixel bridge is a low-latency s
 ## Build from source
 
 ```bash
-swift build --package-path app          # debug
-./scripts/build-app.sh release 0.1.0    # build/Chromie.app (ad-hoc signed)
-./scripts/package-release.sh 0.1.0      # universal DMG + sha256
+swift build --package-path app
+./scripts/build-app.sh release 0.1.2     # build/Chromie.app
+./scripts/package-release.sh 0.1.2       # universal DMG + sha256
 ```
 
-Signing and notarization (requires a paid Apple Developer account and a *Developer ID Application* certificate):
-
-```bash
-./scripts/setup-notarization.sh you@example.com TEAMID Chromie-Notary
-CODESIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
-NOTARY_PROFILE='Chromie-Notary' ./scripts/package-release.sh 0.1.0
-```
-
-CI does the same on `v*` tags when these repository secrets exist: `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `DEVELOPER_TEAM_ID`. Without them, CI still builds an unsigned DMG.
+Signed/notarized builds need a Developer ID certificate; see `AGENTS.md` for the release flow and required CI secrets.
 
 ## Layout
 

@@ -46,6 +46,29 @@ local function InitDB()
     end
 end
 
+-- /chromie: quick health check for the app <-> addon bridge.
+SLASH_CHROMIE1 = "/chromie"
+SlashCmdList["CHROMIE"] = function(msg)
+    local cmd = string.lower(string.trim(msg or ""))
+    if cmd == "test" then
+        SlashCmdList["CHROMIEASK"]("Bridge test: reply with OK and the current zone.")
+        return
+    end
+    local tab = ns.GetChromieChatFrame(false)
+    local tabName = tab and "Chromie" or "missing (will create on next question)"
+    if tab == DEFAULT_CHAT_FRAME then tabName = "missing (falling back to default frame)" end
+    ns.Print("Addon v0.1.2 | tab: " .. tabName)
+    ns.Print("SavedVariables: WTF/Account/<account>/SavedVariables/Chromie.lua")
+    ns.Print("Chat log: " .. (LoggingChat and LoggingChat() and "enabled" or "disabled"))
+    local ask = ChromieDB and ChromieDB.lastAsk
+    if ask and ask.time then
+        ns.Print("Last ask: " .. ask.time .. " — " .. tostring(ask.question):sub(1, 60))
+    else
+        ns.Print("Last ask: none yet")
+    end
+    ns.Print("Type in the Chromie tab (plain text) or use /ask, /next, /dun, /way.")
+end
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 — 2026-12-04
+
+- Bronze/arcane theme: gold chrome for controls, arcane blue for links and coordinates; Ask button no longer uses the system blue accent.
+- Collapse-to-title-bar control grouped with close; instant resize (removed the pre-jump animation).
+- Module split: `App/`, `State/`, `Views/`, `DesignSystem`, `Keychain`, `PathWatcher`.
+- FSEvents watchers replace 5 s / 250 ms polling for SavedVariables and chat log.
+- API keys move from UserDefaults to the login keychain.
+- Addon: `/chromie` status + `/chromie test`, chat-input-ready notice, addon enabled for existing characters.
+- README: real app icon hero and in-product screenshot; agent/dev docs split into `AGENTS.md`.
+
 ## 0.1.0 — 2026-12-04
 
 First public release.
