@@ -4,6 +4,20 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let flag = CommandLine.arguments.firstIndex(of: "--install-addon"),
+           flag + 1 < CommandLine.arguments.count {
+            let root = URL(fileURLWithPath: CommandLine.arguments[flag + 1]).standardizedFileURL
+            let client = WoWClient(id: root.path, name: root.lastPathComponent, root: root)
+            do {
+                let version = try AddonInstaller.install(client)
+                let enabled = (try? AddonInstaller.enableForAllCharacters(client)) ?? 0
+                print("installed Chromie \(version) into \(client.addonURL.path); enabled files: \(enabled)")
+                exit(0)
+            } catch {
+                fputs("install failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
         NSApplication.shared.setActivationPolicy(.regular)
     }
 

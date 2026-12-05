@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 — 2026-12-04
+
+- Fix per-character enabling for nested `WTF/Account/<account>/<realm>/<character>/AddOns.txt`.
+- Add `--install-addon <client root>` headless path (used by the Add-ons tab and tests).
+
 ## 0.1.5 — 2026-12-04
 
 - In-app Add-ons tab: detects WoW installs, installs/updates the bundled Chromie addon, enables it per character, and removes it (optionally with SavedVariables).

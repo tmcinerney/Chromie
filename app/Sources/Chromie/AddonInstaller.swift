@@ -66,9 +66,9 @@ enum AddonInstaller {
         try fm.createDirectory(at: client.addonsURL, withIntermediateDirectories: true)
 
         let dest = client.addonURL
-        if fm.fileExists(atPath: dest.path) || (try? dest.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
-            try fm.removeItem(at: dest)
-        }
+        let exists = fm.fileExists(atPath: dest.path)
+            || (try? fm.destinationOfSymbolicLink(atPath: dest.path)) != nil
+        if exists { try fm.removeItem(at: dest) }
         try fm.copyItem(at: source, to: dest)
         return version(inAddon: dest) ?? "unknown"
     }
@@ -100,20 +100,30 @@ enum AddonInstaller {
     static func enableForAllCharacters(_ client: WoWClient) throws -> Int {
         let fm = FileManager.default
         var touched = 0
-        for account in accountDirectories(client) {
-            guard let chars = try? fm.contentsOfDirectory(at: account, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
-            for char in chars {
-                let file = char.appendingPathComponent("AddOns.txt")
-                guard fm.fileExists(atPath: file.path) else { continue }
-                var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-                guard !text.split(separator: "\n").contains(where: { $0.hasPrefix("\(addonName):") }) else { continue }
-                if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-                text += "\(addonName): enabled\n"
-                try? text.write(to: file, atomically: true, encoding: .utf8)
-                touched += 1
-            }
+        for file in addOnsFiles(client) {
+            var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            guard !text.split(separator: "\n").contains(where: { $0.hasPrefix("\(addonName):") }) else { continue }
+            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
+            text += "\(addonName): enabled\n"
+            try? text.write(to: file, atomically: true, encoding: .utf8)
+            touched += 1
         }
         return touched
+    }
+
+    /// AddOns.txt lives at WTF/Account/<account>/<realm>/<character>/AddOns.txt.
+    private static func addOnsFiles(_ client: WoWClient) -> [URL] {
+        let accounts = client.wtfURL.appendingPathComponent("Account", isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(
+            at: accounts,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        var files: [URL] = []
+        for case let url as URL in enumerator where url.lastPathComponent == "AddOns.txt" {
+            files.append(url)
+        }
+        return files
     }
 
     private static func accountDirectories(_ client: WoWClient) -> [URL] {
