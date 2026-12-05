@@ -701,6 +701,9 @@ struct SettingsView: View {
                                 }
                                 .labelsHidden()
                                 .frame(width: Chrome.pickerWidth, alignment: .trailing)
+                                .onChange(of: state.config.sttProvider) { _, _ in
+                                    state.config.sttModel = ""
+                                }
                             }
 
                             HStack(spacing: 6) {
@@ -727,7 +730,7 @@ struct SettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
 
                             let sttModel = state.config.sttModel.lowercased()
-                            if state.config.sttProvider != .apple,
+                            if (state.config.sttProvider == .custom || state.config.sttProvider == .openai),
                                sttModel.contains("live") || sttModel.contains("tts") {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text("That model is for speech synthesis or live conversation, so one-shot transcription rejects it (HTTP 400). Bifrost currently has no one-shot transcription model.")
@@ -770,20 +773,45 @@ struct SettingsView: View {
                                     .labelsHidden()
                                     .pickerStyle(.menu)
                                 }
-                                if state.config.sttProvider != .apple {
+                                switch state.config.sttProvider {
+                                case .apple:
+                                    EmptyView()
+                                case .parakeet:
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(state.config.sttProvider == .localWhisper ? "Model path (.bin)" : (state.config.sttProvider == .parakeet ? "Model version (blank = v3)" : "Model"))
+                                        Text("Model version")
                                             .font(.caption.weight(.semibold))
                                             .foregroundColor(.secondary)
-                                        TextField(
-                                            state.config.sttProvider == .localWhisper
-                                                ? (SpeechInput.defaultWhisperModel() ?? "path/to/ggml-model.bin")
-                                                : (state.config.sttModel.isEmpty ? state.config.sttProvider.defaultModel : ""),
-                                            text: $state.config.sttModel
-                                        )
+                                        Picker("Model version", selection: Binding(
+                                            get: { state.config.sttModel.lowercased() == "v2" ? "v2" : "v3" },
+                                            set: { state.config.sttModel = $0 == "v3" ? "" : $0 }
+                                        )) {
+                                            Text("Parakeet v3 (multilingual)").tag("v3")
+                                            Text("Parakeet v2 (English)").tag("v2")
+                                        }
+                                        .labelsHidden()
+                                        .pickerStyle(.menu)
+                                    }
+                                case .localWhisper:
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Model path (.bin)")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                        TextField(SpeechInput.defaultWhisperModel() ?? "path/to/ggml-model.bin", text: $state.config.sttModel)
                                             .textFieldStyle(.roundedBorder)
-                                        Text(state.config.sttProvider == .localWhisper ? (SpeechInput.findWhisperCLI() == nil ? "whisper-cli not installed (brew install whisper-cpp)" : "Using \(SpeechInput.findWhisperCLI()!)") : "Default: \(state.config.sttProvider.defaultModel)")
+                                        Text(SpeechInput.findWhisperCLI() == nil ? "whisper-cli not installed (brew install whisper-cpp)" : "Using \(SpeechInput.findWhisperCLI()!)")
                                             .font(.caption2).foregroundColor(.white.opacity(0.4))
+                                    }
+                                case .gemini, .openai, .custom:
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Model")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                        TextField(state.config.sttProvider.defaultModel, text: $state.config.sttModel)
+                                            .textFieldStyle(.roundedBorder)
+                                        if !state.config.sttProvider.defaultModel.isEmpty {
+                                            Text("Default: \(state.config.sttProvider.defaultModel)")
+                                                .font(.caption2).foregroundColor(.white.opacity(0.4))
+                                        }
                                     }
                                 }
                             }

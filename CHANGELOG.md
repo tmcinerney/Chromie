@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.29 — 2026-09-05
+
+- STT settings are provider-specific: Parakeet shows a v2/v3 picker, Local Whisper a model path, hosted providers a model field; switching provider clears stale models; the TTS/live-model warning only applies to hosted endpoints.
+
 ## 0.1.28 — 2026-09-05
 
 - Speech guard no longer mis-classifies compressed/decodable audio as silence; verified Parakeet local transcription end to end (`--stt-test` CLI added).
