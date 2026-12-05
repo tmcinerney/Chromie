@@ -1,99 +1,89 @@
 <p align="center">
-  <img src="docs/hero.png" alt="Chromie — a lore-grounded World of Warcraft companion for macOS" width="100%">
+  <img src="docs/hero.png" alt="Chromie — World of Warcraft answers in character" width="100%">
 </p>
 
 <p align="center">
   <a href="https://github.com/tmcinerney/Chromie/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/tmcinerney/Chromie?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-66ccff?style=flat-square"></a>
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-111?style=flat-square&logo=apple">
+  <img alt="Signed & notarized" src="https://img.shields.io/badge/signed-%26%20notarized-2ea44f?style=flat-square">
 </p>
 
-Chromie is a floating macOS overlay that answers World of Warcraft questions in context: your character, level, zone, coordinates, target, and active quests travel with every question. It ships with a matching in-game addon so a question typed in the **Chromie** chat tab (or with `/ask`) lands in the overlay almost instantly.
+Chromie is a floating macOS companion for World of Warcraft. Ask a question in the **Chromie** chat tab (or `/ask`), and the overlay answers in character with your real level, zone, active quests, target, and coordinates attached. Every `(X, Y)` in an answer becomes a clickable waypoint pill that copies `/way` for you.
 
-Works with **World of Warcraft: Forever (1.60.1, `_forever_`)** out of the box, and with any classic/retail client once you point it at the right chat log.
+Built for **World of Warcraft: Forever (1.60.1, `_forever_`)**, and works with other clients once the addon is installed there.
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Chromie overlay" width="380">
+  <img src="docs/screenshot.png" alt="Chromie answering a leveling question with inline waypoint pills" width="390">
+  &nbsp;&nbsp;
+  <img src="docs/settings.png" alt="Chromie settings" width="390">
 </p>
 
-## Features
+## What it does
 
-- **Ask from inside the game** — type in the Chromie chat tab, or use `/ask <question>`, `/next`, `/dun`.
-- **Context-aware answers** — character, class, race, faction, zone/subzone, `(X, Y)` coordinates, target rarity, and a trimmed quest log are attached automatically.
-- **Clickable waypoints** — any `(45.2, 68.9)` in an answer becomes an inline chip; clicking copies `/way 45.2 68.9` for paste in game.
-- **Streaming Markdown answers** with inline images, code blocks, and per-answer read-aloud.
-- **Voice output** via Gemini/OpenAI-compatible TTS, with voice browser, speed/pitch, and auto-speak.
-- **Voice input (speech to text)** — mic button in the Ask bar using Apple Speech (free, on-device), Google Gemini inline audio, or any OpenAI-compatible `/audio/transcriptions` endpoint. Optional auto-send after transcription.
-- **Any model** — Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible endpoint (LM Studio, llama.cpp, vLLM).
-- **Local tools** — quest/NPC/item lookups over your installed QuestieDB, plus your SavedVariables snapshot.
-- **Overlay ergonomics** — Cmd+Shift+B show/hide, Cmd+Shift+L click-through, font scaling, opacity, minimal in-game HUD, optional hide when WoW isn't focused.
+- **Ask from the game** — type in the Chromie tab, `/ask <question>`, `/next`, `/dun`, or use the ⌘⇧M mic hotkey.
+- **Answers with context** — character, class, race, faction, zone/subzone, coordinates, target rarity, and a trimmed quest log.
+- **Clickable waypoints** — coordinates render as inline pills; clicking copies `/way X Y`.
+- **Voice in and out** — local speech-to-text (Parakeet via FluidAudio, whisper.cpp, or Apple Speech) and text-to-speech (macOS voices, Gemini, Gemini Live, OpenAI-compatible, or a realtime gateway such as Bifrost).
+- **Any model** — Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible endpoint (LM Studio, llama.cpp, vLLM, Bifrost).
+- **Local tools** — `wow_lookup_quest`, `wow_lookup_npc`, `wow_lookup_item`, `wow_get_quest_log`, backed by your installed QuestieDB and SavedVariables.
+- **Overlay ergonomics** — collapse to a title bar, click-through lock, minimal in-game HUD that no longer reflows, font scaling, opacity, hide-when-WoW-isn't-focused with pin/settings overrides.
+- **In-app Add-ons tab** — detects WoW installs, installs/updates the bundled Chromie addon, enables it per character, and removes it (optionally with SavedVariables).
 
 ## Install
-
-### App
 
 ```bash
 brew install --cask tmcinerney/tap/chromie
 ```
 
-Or download the DMG from [Releases](https://github.com/tmcinerney/Chromie/releases/latest), drag Chromie to Applications, and launch it. Grant **Screen Recording** in System Settings when prompted (used for Snap and the in-game question bridge).
+Or download the DMG from [Releases](https://github.com/tmcinerney/Chromie/releases/latest) and drag Chromie into Applications. Builds are Developer ID signed, hardened-runtime, notarized and stapled.
 
-### Addon
+Then open **Settings → WoW** and grant:
 
-Easiest: open Chromie → Settings → **WoW** → Add-ons → Install (detects your WoW folder, copies the addon, and enables it per character).
+- **Screen Recording** — drag the Chromie icon into the System Settings list (macOS will not add a denied app automatically).
+- **Microphone** and **Speech Recognition** — needed only for voice input.
 
-Manual: copy `Chromie/` from the release's `Chromie-addon-<version>.zip` into:
+Restart Chromie after changing Screen Recording.
 
-```
-World of Warcraft/_forever_/Interface/AddOns/Chromie
-```
+## Addon
 
-Enable it at Character Select → AddOns, set Display Mode to **Fullscreen (Windowed)** or **Windowed**, and log in. The addon creates a **Chromie** chat tab and writes `WTF/Account/<account>/SavedVariables/Chromie.lua`.
+Settings → **WoW → Add-ons** detects `_forever_`, `_classic_era_`, `_classic_`, `_retail_`, and `_anniversary_` installs, copies the bundled addon, and writes `Chromie: enabled` into each character's `AddOns.txt`.
+
+Manual install: unzip `Chromie-addon-<version>.zip` into `World of Warcraft/<client>/Interface/AddOns/Chromie`, enable it at Character Select, and log in. The addon creates the **Chromie** chat tab and stores `ChromieDB` in `SavedVariables/Chromie.lua`.
 
 ## Use
 
 | Where | Do |
 |---|---|
 | Chromie chat tab | type a question, press Enter |
-| Anywhere in game | `/ask why is my DPS low at level 20?` |
-| Presets | `/next`, `/dun` |
+| In game | `/ask why is my DPS low at level 20?`, `/next`, `/dun` |
 | Waypoints | `/way [Zone] <x> <y> [note]`, `/way clear` |
-| Overlay | Cmd+Shift+B toggle, Cmd+Shift+L click-through |
+| Diagnostics | `/chromie` (tab/SavedVariables/last ask), `/chromie test` |
+| Overlay | ⌘⇧B show/hide, ⌘⇧M voice input, ⌘⇧L click-through, minus to collapse |
 
-## How it works
+## Providers
 
-```
-WoW client ── Chromie addon ──┬─ SavedVariables (Chromie.lua)  → polled by the app
-                             └─ pixel bridge frame (0/1 pixels) → ScreenCaptureKit read
-                                   │
-                            Chromie.app (SwiftUI) ── your LLM/TTS provider
-```
+| Layer | Options |
+|---|---|
+| Chat | Anthropic, OpenAI, Gemini, Ollama, Custom (OpenAI-compatible) |
+| TTS | macOS System, OpenAI, Gemini (HTTP), Gemini Live (direct WebSocket), Realtime gateway, Custom |
+| STT | Apple Speech (on-device), **Parakeet** (local, FluidAudio), **Local Whisper** (whisper.cpp), Gemini (direct), OpenAI/Custom transcription |
 
-The SavedVariables path is the reliable one; the pixel bridge is a low-latency shortcut that works without restarting the UI.
+Local STT notes: Parakeet reuses the models VoiceInk already downloaded (`~/Library/Application Support/FluidAudio/Models`); whisper.cpp needs `brew install whisper-cpp`. Gateway note: Bifrost's `/v1/realtime` proxies Gemini Live for speech output, but it has **no one-shot transcription** endpoint — use a local engine or a direct Gemini key for STT.
 
-## Build from source
+API keys live in the macOS login keychain. Questions and context go only to the provider you configure; there is no Chromie server.
+
+## Development
 
 ```bash
 swift build --package-path app
-./scripts/build-app.sh release 0.1.2     # build/Chromie.app
-./scripts/package-release.sh 0.1.2       # universal DMG + sha256
+./scripts/build-app.sh release <version>
+./scripts/package-release.sh <version>     # universal DMG, signs/notarizes when configured
+./scripts/install-addon.sh                 # dev symlink into WoW
 ```
 
-Signed/notarized builds need a Developer ID certificate; see `AGENTS.md` for the release flow and required CI secrets.
-
-## Layout
-
-```
-app/        SwiftUI menu-bar/overlay app (Swift package, macOS 14+)
-addon/      Chromie WoW addon (Lua) — chat tab, /ask, pixel bridge, /way
-scripts/    build, package, notarization setup
-docs/       README assets
-```
-
-## Privacy
-
-Chromie talks directly to the provider you configure — there is no Chromie server. Questions, character context, and optional screenshots are sent only to that endpoint. API keys are stored in the app's preferences on your Mac.
+See [AGENTS.md](AGENTS.md) for architecture, release/signing flow, and conventions.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT.
