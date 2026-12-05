@@ -546,7 +546,7 @@ final class RealtimeTTSEngine: TTSEngine {
         let accentNote = config.ttsAccent.localeCode.isEmpty ? "" : " Accent: \(config.ttsAccent.rawValue)."
         // Gemini Live / realtime models are conversational: without an explicit
         // reader framing they answer the text instead of reading it aloud.
-        let reader = "You are a text-to-speech reader. Read the user's text aloud exactly as written. Never answer it, never paraphrase, never add commentary."
+        let reader = "You are narrating for a player. Read the text aloud naturally and conversationally. Do not read markdown, bullets, list numbers, headings, or punctuation; merge short list items into flowing sentences; never say 'bullet', 'dash', or 'hash'. Never answer or comment on the text."
         let instruction = style.isEmpty
             ? "\(reader) Speaker: \(persona).\(accentNote)"
             : "\(reader) Delivery: \(style).\(accentNote)"
@@ -910,12 +910,31 @@ final class SpeechQueue {
         if let bareCoordRegex = try? NSRegularExpression(pattern: "(?<![\\d.\\-–—])\\b~?\\d{1,2}(?:\\.\\d+)?\\s*,\\s*\\d{1,2}(?:\\.\\d+)?(?![\\d.\\-–—])") {
             s = bareCoordRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         }
+        // Fenced code: narration shouldn't read code punctuation.
+        if let codeRegex = try? NSRegularExpression(pattern: "```[\\s\\S]*?```", options: []) {
+            s = codeRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " (code omitted) ")
+        }
+        // Headings, blockquotes, rules.
+        s = s.replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?m)^>\\s?", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?m)^[-*_]{3,}\\s*$", with: "", options: .regularExpression)
+        // List markers become sentence boundaries rather than "dash"/"one dot".
+        s = s.replacingOccurrences(of: "(?m)^\\s*[-*+•]\\s+", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?m)^\\s*\\d+[.)]\\s+", with: "", options: .regularExpression)
+        // Spoken forms for common written shorthand.
+        let spoken: [(String, String)] = [
+            ("e.g.", "for example"), ("i.e.", "that is"), ("vs.", "versus"),
+            ("&", " and "), ("%", " percent"), ("->", " to "), ("≈", "about "),
+            ("~", "about "), ("\\*\\*", ""), ("__", ""), ("~~", ""),
+        ]
+        for (from, to) in spoken { s = s.replacingOccurrences(of: from, with: to) }
+        // Flowing sentences: hard line breaks become pauses, not list recitation.
+        s = s.replacingOccurrences(of: "\\n{2,}", with: ". ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\n", with: ". ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\.{2,}", with: ". ", options: .regularExpression)
         return s
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: "`", with: "")
-            .replacingOccurrences(of: "### ", with: "")
-            .replacingOccurrences(of: "## ", with: "")
-            .replacingOccurrences(of: "# ", with: "")
             .replacingOccurrences(of: "  ", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

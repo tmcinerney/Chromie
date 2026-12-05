@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21 — 2026-09-05
+
+- Narration: list markers, numbering, headings, blockquotes, code fences, emphasis, URLs, and written shorthand (e.g./i.e./%/&) are rewritten into flowing speech; line breaks become sentence pauses; realtime/Gemini-Live prompts explicitly forbid reading markup or announcing bullets.
+
 ## 0.1.20 — 2026-09-05
 
 - Permissions: all three rows share the same glyph size and Recheck/Settings buttons; Screen Recording no longer uses the app icon.
