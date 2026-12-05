@@ -123,7 +123,7 @@ struct SettingsView: View {
                         Spacer()
                         TextField("Chromie", text: $state.config.companionName)
                             .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 160)
+                            .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
 
                     HStack(spacing: 8) {
@@ -256,7 +256,7 @@ struct SettingsView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 210)
+                        .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
 
                     if state.config.provider == .ollama {
@@ -337,8 +337,7 @@ struct SettingsView: View {
                                 Text("Test Connection")
                             }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(GoldProminentButtonStyle())
                         .disabled(state.isTestingConnection)
 
                         Button("Sample /ask") {
@@ -383,7 +382,7 @@ struct SettingsView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 210)
+                        .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
 
                     HStack(spacing: 6) {
@@ -550,7 +549,7 @@ struct SettingsView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 210)
+                        .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -590,8 +589,7 @@ struct SettingsView: View {
                                 Text("Test Voice")
                             }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(GoldProminentButtonStyle())
                         .disabled(state.isTestingVoice)
                     }
 
@@ -621,7 +619,7 @@ struct SettingsView: View {
                                     }
                                 }
                                 .labelsHidden()
-                                .frame(maxWidth: 230)
+                                .frame(width: Chrome.pickerWidth, alignment: .trailing)
                             }
 
                             Text(state.config.sttProvider.help)
@@ -696,7 +694,7 @@ struct SettingsView: View {
                             helpText: "Installs the Chromie addon (chat tab, /ask, /way) into detected WoW clients and enables it per character. Removal only touches this addon; chat history stays in ~/Library/Application Support/Chromie.",
                             helpState: state
                         ) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Text("Bundled addon: Chromie \(AddonInstaller.bundledVersion() ?? "not bundled")")
                                     .font(.caption)
                                     .foregroundColor(.white.opacity(0.6))
@@ -705,6 +703,36 @@ struct SettingsView: View {
                                     .font(.caption2)
                                     .buttonStyle(.plain)
                                     .foregroundColor(Chrome.gold)
+
+                                Menu {
+                                    ForEach(state.wowClients) { client in
+                                        Menu(client.name) {
+                                            Button("Enable for all characters") {
+                                                _ = try? AddonInstaller.enableForAllCharacters(client)
+                                                state.addonNotice = "Enabled Chromie for \(client.name) characters."
+                                            }
+                                            Button("Reinstall") { state.installAddon(client) }
+                                            if AddonInstaller.version(inAddon: client.addonURL) != nil {
+                                                Divider()
+                                                Button("Remove…", role: .destructive) {
+                                                    state.pendingAddonRemoval = client
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if state.wowClients.isEmpty {
+                                        Button("No clients detected") {}.disabled(true)
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.system(size: Chrome.iconFontSize, weight: .medium))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
+                                        .contentShape(Rectangle())
+                                }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                                .help("Add-on actions")
                             }
 
                             if state.wowClients.isEmpty {
@@ -741,28 +769,6 @@ struct SettingsView: View {
                                                 .buttonStyle(GoldProminentButtonStyle())
                                         }
 
-                                        Menu {
-                                            Button("Enable for all characters") {
-                                                _ = try? AddonInstaller.enableForAllCharacters(client)
-                                                state.addonNotice = "Enabled Chromie for \(client.name) characters."
-                                            }
-                                            Button("Reinstall") { state.installAddon(client) }
-                                            if installed != nil {
-                                                Divider()
-                                                Button("Remove…", role: .destructive) {
-                                                    state.pendingAddonRemoval = client
-                                                }
-                                            }
-                                        } label: {
-                                            Image(systemName: "ellipsis.circle")
-                                                .font(.system(size: Chrome.iconFontSize, weight: .medium))
-                                                .foregroundColor(.secondary)
-                                                .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
-                                                .contentShape(Rectangle())
-                                        }
-                                        .menuStyle(.borderlessButton)
-                                        .fixedSize()
-                                        .help("More actions")
                                     }
                                     Text(client.root.path)
                                         .font(.caption2)
@@ -858,7 +864,7 @@ struct SettingsView: View {
                             }
                             .font(.caption2.weight(.medium))
                             .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .controlSize(.small)
                         }
                         TextField("Path to WoWChatLog.txt", text: $state.config.logPath)
                             .textFieldStyle(.roundedBorder)
@@ -912,6 +918,7 @@ struct SettingsView: View {
                 }
                 .background(SlimScrollbars())
                 .padding(12)
+                .controlSize(.small)
             }
         }
     }

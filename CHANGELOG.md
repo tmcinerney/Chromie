@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.10 — 2026-12-05
+
+- Realtime TTS: verified Bifrost proxies Gemini Live through `/v1/realtime`; default model is back to `gemini/gemini-4-live` and the incorrect "gemini unsupported" guard is removed. Direct "Gemini Live" provider retained.
+- Settings consistency: one control size, themed primary buttons (Test Connection / Test Voice gold), shared picker width, add-on actions moved to the section header's ellipsis so Rescan and Update align; update label shows the target version.
+
 ## 0.1.9 — 2026-12-05
 
 - TTS: new "Gemini Live (direct)" provider (Google BidiGenerateContent WebSocket, Gemini key); Realtime now defaults to `openai/gpt-realtime` and refuses Gemini models with an explanation, since gateway `/v1/realtime` only proxies OpenAI/Azure/Nova Sonic.

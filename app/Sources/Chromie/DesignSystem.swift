@@ -11,6 +11,7 @@ enum Chrome {
     static let iconFrame: CGFloat = 24
     static let smallIconSize: CGFloat = 11
     static let chipRadius: CGFloat = 6
+    static let pickerWidth: CGFloat = 200
     // Chromie = bronze dragonflight: gold/bronze chrome, arcane blue for
     // links and rare-quality affordances (WoW's item-color language).
     static let gold = Color(red: 0.95, green: 0.78, blue: 0.38)

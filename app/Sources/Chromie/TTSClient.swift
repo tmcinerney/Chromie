@@ -48,7 +48,7 @@ enum TTSProvider: String, CaseIterable, Identifiable, Codable {
         case .system: return ""
         case .openai, .custom: return "gpt-4o-mini-tts"
         case .gemini: return "gemini-2.5-flash-preview-tts"
-        case .realtime: return "openai/gpt-realtime"
+        case .realtime: return "gemini/gemini-4-live"
         case .geminiLive: return "gemini-2.0-flash-live-001"
         }
     }
@@ -496,9 +496,6 @@ final class RealtimeTTSEngine: TTSEngine {
             wsURL = url
         } else {
             wsURL = try buildWebSocketURL(base: effectiveBase, model: model)
-            if !wsURL.absoluteString.contains("BidiGenerateContent"), model.lowercased().contains("gemini") {
-                throw LLMError.invalidResponse("This gateway's /v1/realtime only proxies OpenAI, Azure, or Nova Sonic sessions — Gemini Live is not supported there. Pick a realtime model like openai/gpt-realtime, or use the \"Gemini Live (direct)\" provider.")
-            }
         }
         var request = URLRequest(url: wsURL)
         request.timeoutInterval = 30
