@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.26 — 2026-09-05
+
+- New local STT provider: "Local Whisper (whisper.cpp)" runs `whisper-cli` against a ggml model, auto-detecting VoiceInk's large-v3-turbo models. Offline, no key; requires `brew install whisper-cpp`.
+
 ## 0.1.25 — 2026-09-05
 
 - Speech-to-text warns when the configured model is a TTS/live model (Bifrost has no one-shot transcription) and offers a one-click "Use Apple" switch.

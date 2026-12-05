@@ -7,6 +7,7 @@ enum STTProvider: String, CaseIterable, Identifiable {
     case apple = "Apple (on-device)"
     case gemini = "Google Gemini"
     case openai = "OpenAI"
+    case localWhisper = "Local Whisper (whisper.cpp)"
     case custom = "Custom (OpenAI-compatible)"
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum STTProvider: String, CaseIterable, Identifiable {
         case .apple: return ""
         case .gemini: return "gemini-3.5-flash-lite"
         case .openai: return "whisper-1"
+        case .localWhisper: return ""
         case .custom: return "whisper-1"
         }
     }
@@ -30,6 +32,8 @@ enum STTProvider: String, CaseIterable, Identifiable {
             return "Records a WAV clip and sends it to Gemini as inline audio. Reuses your Gemini API key (Voice tab override wins)."
         case .openai:
             return "Uploads the clip to /audio/transcriptions (Whisper-compatible). Reuses your OpenAI key."
+        case .localWhisper:
+            return "Runs your local whisper.cpp CLI against a ggml model (e.g. VoiceInk's large-v3-turbo). Install the CLI with `brew install whisper-cpp`; no API key, offline."
         case .custom:
             return "Any OpenAI-compatible /audio/transcriptions endpoint (Bifrost, llama.cpp server, vLLM)."
         }
@@ -313,6 +317,8 @@ final class SpeechInput: NSObject, ObservableObject {
             return try await transcribeGemini(file: file, config: config)
         case .openai, .custom:
             return try await transcribeOpenAI(file: file, config: config)
+        case .localWhisper:
+            return try transcribeLocalWhisper(file: file, config: config)
         }
     }
 
@@ -425,6 +431,62 @@ final class SpeechInput: NSObject, ObservableObject {
             return text
         }
         return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    // MARK: - Local whisper.cpp
+
+    static func findWhisperCLI() -> String? {
+        let fm = FileManager.default
+        for path in ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli", "/opt/homebrew/bin/whisper"] {
+            if fm.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
+    }
+
+    static func defaultWhisperModel() -> String? {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("com.prakashjoshipax.VoiceInk/WhisperModels")
+        let candidates = ["ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo.bin"]
+        if let base {
+            for name in candidates {
+                let url = base.appendingPathComponent(name)
+                if fm.fileExists(atPath: url.path) { return url.path }
+            }
+        }
+        return nil
+    }
+
+    private func transcribeLocalWhisper(file: URL, config: CompanionConfig) throws -> String {
+        guard let binary = Self.findWhisperCLI() else {
+            throw STTError.unavailable("whisper-cli not found. Install with `brew install whisper-cpp`.")
+        }
+        let model = config.sttModel.isEmpty
+            ? (Self.defaultWhisperModel() ?? "")
+            : config.sttModel
+        guard !model.isEmpty, FileManager.default.fileExists(atPath: model) else {
+            throw STTError.unavailable("No ggml Whisper model found. Set the Model path to a .bin file.")
+        }
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("chromie-whisper-\(UUID().uuidString)")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = [
+            "-m", model, "-f", file.path, "-nt",
+            "-l", String((config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage).prefix(2)),
+            "-otxt", "-of", base.path,
+        ]
+        let pipe = Pipe()
+        process.standardError = pipe
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        defer { try? FileManager.default.removeItem(at: base.appendingPathExtension("txt")) }
+        guard process.terminationStatus == 0 else {
+            let log = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            throw STTError.badResponse("whisper-cli failed: \(log.prefix(200))")
+        }
+        let textURL = base.appendingPathExtension("txt")
+        return (try? String(contentsOf: textURL, encoding: .utf8)) ?? ""
     }
 
     // MARK: - Helpers

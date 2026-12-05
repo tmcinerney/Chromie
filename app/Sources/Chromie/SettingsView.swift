@@ -772,12 +772,17 @@ struct SettingsView: View {
                                 }
                                 if state.config.sttProvider != .apple {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text("Model")
+                                        Text(state.config.sttProvider == .localWhisper ? "Model path (.bin)" : "Model")
                                             .font(.caption.weight(.semibold))
                                             .foregroundColor(.secondary)
-                                        TextField(state.config.sttModel.isEmpty ? state.config.sttProvider.defaultModel : "", text: $state.config.sttModel)
+                                        TextField(
+                                            state.config.sttProvider == .localWhisper
+                                                ? (SpeechInput.defaultWhisperModel() ?? "path/to/ggml-model.bin")
+                                                : (state.config.sttModel.isEmpty ? state.config.sttProvider.defaultModel : ""),
+                                            text: $state.config.sttModel
+                                        )
                                             .textFieldStyle(.roundedBorder)
-                                        Text("Default: \(state.config.sttProvider.defaultModel)")
+                                        Text(state.config.sttProvider == .localWhisper ? (SpeechInput.findWhisperCLI() == nil ? "whisper-cli not installed (brew install whisper-cpp)" : "Using \(SpeechInput.findWhisperCLI()!)") : "Default: \(state.config.sttProvider.defaultModel)")
                                             .font(.caption2).foregroundColor(.white.opacity(0.4))
                                     }
                                 }
