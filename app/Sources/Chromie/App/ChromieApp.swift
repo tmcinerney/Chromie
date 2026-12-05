@@ -4,6 +4,23 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let flag = CommandLine.arguments.firstIndex(of: "--stt-test"),
+           flag + 1 < CommandLine.arguments.count {
+            let path = CommandLine.arguments[flag + 1]
+            let config = CompanionConfig.load()
+            let input = SpeechInput()
+            Task { @MainActor in
+                do {
+                    let text = try await input.transcribeForTest(file: URL(fileURLWithPath: path), config: config)
+                    print("TRANSCRIPT:", text)
+                    exit(0)
+                } catch {
+                    fputs("stt-test failed: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
+            return
+        }
         if let flag = CommandLine.arguments.firstIndex(of: "--install-addon"),
            flag + 1 < CommandLine.arguments.count {
             let root = URL(fileURLWithPath: CommandLine.arguments[flag + 1]).standardizedFileURL

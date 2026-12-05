@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.27 — 2026-09-05
+
+- New local STT provider: Parakeet TDT via FluidAudio's CoreML models, reusing VoiceInk's downloaded Parakeet V3 cache. Offline, no key, multilingual.
+- CI skips dependabot PR builds (they only bump action pins).
+
 ## 0.1.26 — 2026-09-05
 
 - New local STT provider: "Local Whisper (whisper.cpp)" runs `whisper-cli` against a ggml model, auto-detecting VoiceInk's large-v3-turbo models. Offline, no key; requires `brew install whisper-cpp`.

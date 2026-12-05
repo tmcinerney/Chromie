@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import FluidAudio
 import Foundation
 import Speech
 
@@ -7,6 +8,7 @@ enum STTProvider: String, CaseIterable, Identifiable {
     case apple = "Apple (on-device)"
     case gemini = "Google Gemini"
     case openai = "OpenAI"
+    case parakeet = "Parakeet (local, FluidAudio)"
     case localWhisper = "Local Whisper (whisper.cpp)"
     case custom = "Custom (OpenAI-compatible)"
 
@@ -19,6 +21,7 @@ enum STTProvider: String, CaseIterable, Identifiable {
         case .apple: return ""
         case .gemini: return "gemini-3.5-flash-lite"
         case .openai: return "whisper-1"
+        case .parakeet: return ""
         case .localWhisper: return ""
         case .custom: return "whisper-1"
         }
@@ -32,6 +35,8 @@ enum STTProvider: String, CaseIterable, Identifiable {
             return "Records a WAV clip and sends it to Gemini as inline audio. Reuses your Gemini API key (Voice tab override wins)."
         case .openai:
             return "Uploads the clip to /audio/transcriptions (Whisper-compatible). Reuses your OpenAI key."
+        case .parakeet:
+            return "NVIDIA Parakeet TDT via FluidAudio's CoreML models (VoiceInk's downloaded Parakeet V3). Fast, offline, multilingual; no API key."
         case .localWhisper:
             return "Runs your local whisper.cpp CLI against a ggml model (e.g. VoiceInk's large-v3-turbo). Install the CLI with `brew install whisper-cpp`; no API key, offline."
         case .custom:
@@ -308,6 +313,11 @@ final class SpeechInput: NSObject, ObservableObject {
         return rms > 0.001
     }
 
+    /// Headless helper for `--stt-test`.
+    func transcribeForTest(file: URL, config: CompanionConfig) async throws -> String {
+        try await transcribe(file: file, config: config)
+    }
+
     private func transcribe(file: URL, config: CompanionConfig) async throws -> String {
         guard Self.hasAudibleSpeech(file) else { throw STTError.badResponse("No speech detected.") }
         switch config.sttProvider {
@@ -317,6 +327,8 @@ final class SpeechInput: NSObject, ObservableObject {
             return try await transcribeGemini(file: file, config: config)
         case .openai, .custom:
             return try await transcribeOpenAI(file: file, config: config)
+        case .parakeet:
+            return try await transcribeParakeet(file: file, config: config)
         case .localWhisper:
             return try transcribeLocalWhisper(file: file, config: config)
         }
@@ -431,6 +443,23 @@ final class SpeechInput: NSObject, ObservableObject {
             return text
         }
         return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    // MARK: - Parakeet (FluidAudio)
+
+    private func transcribeParakeet(file: URL, config: CompanionConfig) async throws -> String {
+        let version: AsrModelVersion = config.sttModel.lowercased().contains("v2") ? .v2 : .v3
+        let directory = AsrModels.defaultCacheDirectory(for: version)
+        guard AsrModels.modelsExist(at: directory, version: version) else {
+            throw STTError.unavailable("Parakeet \(version) isn't downloaded. Download it in VoiceInk's model library, then retry.")
+        }
+        let models = try await AsrModels.load(from: directory, configuration: nil, version: version, encoderPrecision: .int8)
+        let manager = AsrManager(config: .default)
+        try await manager.loadModels(models)
+        var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        let language = Language(rawValue: String((config.sttLanguage.isEmpty ? "en" : config.sttLanguage).prefix(2)))
+        let result = try await manager.transcribe(file, decoderState: &state, language: language)
+        return result.text
     }
 
     // MARK: - Local whisper.cpp

@@ -2,7 +2,7 @@
 ## Title: Chromie
 ## Notes: Chat bridge for the Chromie macOS companion app. Ask questions from the Chromie chat tab or /ask; answers appear in the floating overlay.
 ## Author: Chromie
-## Version: 0.1.26
+## Version: 0.1.27
 ## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
 ## Category: User Interface
 ## SavedVariables: ChromieDB

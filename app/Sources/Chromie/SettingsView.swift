@@ -772,7 +772,7 @@ struct SettingsView: View {
                                 }
                                 if state.config.sttProvider != .apple {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(state.config.sttProvider == .localWhisper ? "Model path (.bin)" : "Model")
+                                        Text(state.config.sttProvider == .localWhisper ? "Model path (.bin)" : (state.config.sttProvider == .parakeet ? "Model version (blank = v3)" : "Model"))
                                             .font(.caption.weight(.semibold))
                                             .foregroundColor(.secondary)
                                         TextField(
