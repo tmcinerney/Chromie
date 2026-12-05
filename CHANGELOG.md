@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.25 — 2026-09-05
+
+- Speech-to-text warns when the configured model is a TTS/live model (Bifrost has no one-shot transcription) and offers a one-click "Use Apple" switch.
+
 ## 0.1.24 — 2026-09-05
 
 - Screen Recording row has a draggable Chromie icon (drag straight into System Settings) instead of requiring "browse for app".
