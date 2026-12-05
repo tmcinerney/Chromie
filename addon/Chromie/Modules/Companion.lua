@@ -1,0 +1,308 @@
+local _, ns = ...
+local Companion = {}
+local GetActiveQuestsSummary
+
+local function SaveCharacterSnapshot()
+    if not ChromieDB then return end
+    local className, classFile = UnitClass("player")
+    ChromieDB.character = {
+        name = UnitName("player") or "Adventurer",
+        realm = GetRealmName() or "",
+        level = UnitLevel("player") or 1,
+        class = className or "Unknown",
+        classFile = classFile or "WARRIOR",
+        race = select(1, UnitRace("player")) or "",
+        faction = select(1, UnitFactionGroup("player")) or "",
+        zone = GetRealZoneText() or GetZoneText() or "",
+        sex = UnitSex("player") or 1,
+        quests = GetActiveQuestsSummary and GetActiveQuestsSummary(400) or "",
+    }
+end
+
+GetActiveQuestsSummary = function(maxLen)
+    local quests = {}
+    if GetNumQuestLogEntries and GetQuestLogTitle then
+        local numEntries = GetNumQuestLogEntries()
+        for i = 1, numEntries do
+            local title, level, _, isHeader, _, isComplete = GetQuestLogTitle(i)
+            if title and not isHeader then
+                local tag = isComplete and "*" or ""
+                table.insert(quests, string.format("[%d]%s%s", level or 0, title, tag))
+            end
+        end
+    elseif C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+        local numEntries = C_QuestLog.GetNumQuestLogEntries()
+        for i = 1, numEntries do
+            local info = C_QuestLog.GetInfo(i)
+            if info and not info.isHeader and info.title then
+                local tag = info.isComplete and "*" or ""
+                table.insert(quests, string.format("[%d]%s%s", info.level or 0, info.title, tag))
+            end
+        end
+    end
+
+    local joined = table.concat(quests, ", ")
+    if #joined > maxLen then
+        joined = string.sub(joined, 1, maxLen - 3) .. "..."
+    end
+    return joined ~= "" and joined or "None"
+end
+
+local function CleanLinks(text)
+    -- Convert WoW item/spell hyperlinks |cff...|H...|h[Name]|h|r into plain [Name]
+    text = string.gsub(text, "|c%x%x%x%x%x%x%x%x", "")
+    text = string.gsub(text, "|H[^|]+|h(.-)|h", "%1")
+    text = string.gsub(text, "|r", "")
+    return text
+end
+
+-- ============================================================================
+-- Pixel-Bridge: Pure binary (0 or 1) per channel — immune to gamma/P3 shifts
+-- Encodes 1 byte per 4 blocks (each block = 6x6px, R=bit1, G=bit0, B=1 sync)
+-- Header: 0xBE, 0x5B, seq, len, ...bytes..., xor_checksum
+-- ============================================================================
+local pixelFrame
+local pixelBlocks = {}
+local pixelSeq = 0
+local pixelHideTimer
+local BLOCK_SIZE = 3
+local MAX_COLS = 250 -- ~750px wide, 3 rows tall
+
+local function SetBlock2Bits(bIdx, rBit, gBit)
+    if not pixelBlocks[bIdx] then
+        local tex = pixelFrame:CreateTexture(nil, "OVERLAY")
+        local zeroIdx = bIdx - 1
+        local col = zeroIdx % MAX_COLS
+        local row = math.floor(zeroIdx / MAX_COLS)
+        tex:SetSize(BLOCK_SIZE, BLOCK_SIZE)
+        tex:SetPoint("TOPLEFT", pixelFrame, "TOPLEFT", col * BLOCK_SIZE, -row * BLOCK_SIZE)
+        pixelBlocks[bIdx] = tex
+    end
+    local tex = pixelBlocks[bIdx]
+    tex:SetColorTexture(rBit, gBit, 1, 1)
+    tex:Show()
+end
+
+local function SetByteBlocks(byteIdx, byteVal)
+    -- 4 blocks per byte, MSB first (bits 7..6, 5..4, 3..2, 1..0)
+    local base = (byteIdx - 1) * 4
+    for k = 0, 3 do
+        local shift = (3 - k) * 2
+        local twoBits = math.floor(byteVal / (2 ^ shift)) % 4
+        local rBit = math.floor(twoBits / 2)
+        local gBit = twoBits % 2
+        SetBlock2Bits(base + k + 1, rBit, gBit)
+    end
+end
+
+local function EmitPixelPayload(payload)
+    if not pixelFrame then
+        pixelFrame = CreateFrame("Frame", "ChromiePixelBridge", UIParent)
+        pixelFrame:SetFrameStrata("TOOLTIP")
+        pixelFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+        pixelFrame:SetSize(MAX_COLS * BLOCK_SIZE, BLOCK_SIZE * 6)
+    end
+    local uiScale = UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale() or 1
+    if uiScale > 0 then
+        pixelFrame:SetScale(1 / uiScale)
+    end
+
+    if #payload > 250 then
+        payload = string.sub(payload, 1, 250)
+    end
+
+    local function xorByte(a, b)
+        if bit and bit.bxor then return bit.bxor(a, b) end
+        if bit32 and bit32.bxor then return bit32.bxor(a, b) end
+        return (a + b) % 256
+    end
+
+    pixelSeq = (pixelSeq % 250) + 1
+    local bytes = { 0xBE, 0x5B, pixelSeq, #payload }
+    local checksum = xorByte(pixelSeq, #payload)
+    for i = 1, #payload do
+        local b = string.byte(payload, i)
+        table.insert(bytes, b)
+        checksum = xorByte(checksum, b)
+    end
+    table.insert(bytes, checksum % 256)
+
+    for i = 1, #bytes do
+        SetByteBlocks(i, bytes[i])
+    end
+    for i = (#bytes * 4) + 1, #pixelBlocks do
+        pixelBlocks[i]:Hide()
+    end
+
+    pixelFrame:Show()
+    if pixelHideTimer and pixelHideTimer.Cancel then
+        pixelHideTimer:Cancel()
+    end
+    if C_Timer and C_Timer.NewTimer then
+        pixelHideTimer = C_Timer.NewTimer(1.2, function()
+            if pixelFrame then pixelFrame:Hide() end
+        end)
+    end
+end
+
+local function SendAsk(rawQuestion)
+    local question = string.trim(CleanLinks(rawQuestion or ""))
+    if question == "" then
+        ns.Print("Usage: /ask <your leveling or game question>")
+        return
+    end
+
+    if LoggingChat and not LoggingChat() then
+        LoggingChat(true)
+    end
+
+    local name = UnitName("player") or "Player"
+    local level = UnitLevel("player") or 0
+    local class, classFile = UnitClass("player")
+    local race = select(1, UnitRace("player")) or "Unknown"
+    local faction = select(1, UnitFactionGroup("player")) or ""
+    local zone = GetRealZoneText() or GetZoneText() or "Unknown"
+    local subzone = GetSubZoneText() or ""
+    local x, y = ns.GetPlayerCoords()
+    local coords = (x and y) and string.format("%.1f,%.1f", x, y) or "?"
+
+    local loc = subzone ~= "" and (zone .. "/" .. subzone) or zone
+    local targetInfo = ""
+    if UnitExists and UnitExists("target") then
+        local tName = UnitName("target") or ""
+        if tName ~= "" then
+            local tLvl = UnitLevel("target") or 0
+            local tClass = UnitClassification and UnitClassification("target") or ""
+            local tTag = (tClass == "elite" or tClass == "rare" or tClass == "rareelite" or tClass == "worldboss") and (" " .. tClass) or ""
+            targetInfo = string.format(" :: Target: %s (L%s%s)", tName, tLvl > 0 and tostring(tLvl) or "??", tTag)
+        end
+    end
+    local header = string.format("[ChromieAsk] %s :: L%d %s %s %s (%s) :: %s @ %s%s", name, level, faction, race, class or "Unknown", classFile or "WARRIOR", loc, coords, targetInfo)
+    local qPart = " :: Q: " .. question
+
+    local remaining = 250 - #header - #qPart - 12
+    local quests = remaining > 15 and GetActiveQuestsSummary(remaining) or ""
+    local payload = header .. (quests ~= "" and (" :: Quests: " .. quests) or "") .. qPart
+    payload = string.gsub(payload, "|", "/")
+    if #payload > 254 then
+        payload = string.sub(payload, 1, 254)
+    end
+
+    ChromieDB.lastAsk = {
+        question = question,
+        context = header,
+        quests = GetActiveQuestsSummary(500),
+        time = date("%Y-%m-%d %H:%M:%S"),
+    }
+
+    pcall(EmitPixelPayload, payload)
+    ns.Print("Sent to Chromie: |cffffffff" .. question .. "|r")
+end
+
+local PRESETS = {
+    { cmd = "/next", key = "CHROMIENEXT", question = "Based on my level, zone, and active quests, where should I quest or grind next?" },
+    { cmd = "/dun",  key = "CHROMIEDUN",  question = "What dungeons fit my level right now, and where do I pick up their quests?" },
+}
+
+local function SafeSendAsk(msg)
+    local ok, err = pcall(SendAsk, msg)
+    if not ok then
+        ns.Print("|cffff4444Error:|r " .. tostring(err))
+    end
+end
+
+SLASH_CHROMIEASK1 = "/ask"
+SlashCmdList["CHROMIEASK"] = SafeSendAsk
+
+for _, preset in ipairs(PRESETS) do
+    _G["SLASH_" .. preset.key .. "1"] = preset.cmd
+    SlashCmdList[preset.key] = function()
+        SafeSendAsk(preset.question)
+    end
+end
+
+function Companion.OnLoad()
+    local f = CreateFrame("Frame")
+    f:RegisterEvent("PLAYER_ENTERING_WORLD")
+    f:RegisterEvent("PLAYER_LEVEL_UP")
+    f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+    f:RegisterEvent("ZONE_CHANGED")
+    f:RegisterEvent("ZONE_CHANGED_INDOORS")
+    f:RegisterEvent("QUEST_LOG_UPDATE")
+    f:SetScript("OnEvent", function()
+        SaveCharacterSnapshot()
+    end)
+end
+
+local chatMenuAdded = false
+local function AddChatMenuEntries()
+    if chatMenuAdded then return end
+    if not (ChatMenu and UIMenu_AddButton) then return end
+    chatMenuAdded = true
+
+    UIMenu_AddButton(ChatMenu, "Chromie: Ask AI", "/ask", function()
+        if ChatFrame_OpenChat then
+            ChatFrame_OpenChat("/ask ")
+        end
+    end)
+    UIMenu_AddButton(ChatMenu, "Chromie: Next Quest", "/next", function()
+        SafeSendAsk(PRESETS[1].question)
+    end)
+    UIMenu_AddButton(ChatMenu, "Chromie: Dungeons", "/dun", function()
+        SafeSendAsk(PRESETS[2].question)
+    end)
+end
+
+-- Type plain text in the Chromie tab instead of /ask. Slash commands pass through.
+local chromieFocused = false
+
+local function ActiveEditFrame()
+    if ChatEdit_GetActiveWindow then
+        local ok, frame = pcall(ChatEdit_GetActiveWindow)
+        if ok and frame then return frame end
+    end
+    return _G.SELECTED_CHAT_FRAME
+end
+
+local function InstallFrameFocusHook()
+    if ns.chatFocusHooked or type(ChatFrame_OnMouseDown) ~= "function" then return end
+    ns.chatFocusHooked = true
+    local origMouseDown = ChatFrame_OnMouseDown
+    ChatFrame_OnMouseDown = function(frame, ...)
+        chromieFocused = frame ~= nil and frame == ns.GetChromieChatFrame(false)
+        return origMouseDown(frame, ...)
+    end
+end
+
+local function InstallChatInputHook()
+    if ns.chatInputHooked or type(ChatEdit_SendText) ~= "function" then return end
+    ns.chatInputHooked = true
+    local origSendText = ChatEdit_SendText
+    ChatEdit_SendText = function(editBox, ...)
+        local chromie = ns.GetChromieChatFrame(false)
+        local text = editBox and editBox:GetText() or ""
+        if chromie and chromie ~= DEFAULT_CHAT_FRAME
+            and (chromieFocused or ActiveEditFrame() == chromie)
+            and text ~= ""
+            and not text:match("^%s*/") then
+            editBox:SetText("")
+            if ChatEdit_UpdateHeader then pcall(ChatEdit_UpdateHeader, editBox) end
+            SafeSendAsk(text)
+            return
+        end
+        return origSendText(editBox, ...)
+    end
+end
+
+function Companion.OnLogin()
+    SaveCharacterSnapshot()
+    pcall(AddChatMenuEntries)
+    pcall(ns.GetChromieChatFrame, true)
+    pcall(InstallFrameFocusHook)
+    pcall(InstallChatInputHook)
+    if ChromieDB and ChromieDB.chatLog and LoggingChat and not LoggingChat() then
+        LoggingChat(true)
+    end
+end
+
+table.insert(ns.modules, Companion)

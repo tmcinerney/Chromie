@@ -1,0 +1,703 @@
+import SwiftUI
+
+struct InfoHelpBadge: View {
+    let id: String
+    let text: String
+    @ObservedObject var state: CompanionState
+
+    var body: some View {
+        Button {
+            state.activeHelpID = (state.activeHelpID == id) ? nil : id
+        } label: {
+            Image(systemName: "questionmark.circle")
+                .font(.caption2)
+                .foregroundColor(state.activeHelpID == id ? .cyan : .secondary)
+        }
+        .buttonStyle(.plain)
+        .help(text)
+        .popover(isPresented: Binding(
+            get: { state.activeHelpID == id },
+            set: { if !$0 && state.activeHelpID == id { state.activeHelpID = nil } }
+        ), arrowEdge: .trailing) {
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.primary)
+                .padding(10)
+                .frame(width: 245, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct SettingsSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundColor(.cyan.opacity(0.9))
+                .textCase(.uppercase)
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05))
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
+
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case persona = "Persona"
+    case ai = "AI"
+    case voice = "Voice"
+    case hud = "HUD"
+    case wow = "WoW"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .persona: return "person.crop.circle"
+        case .ai: return "cpu"
+        case .voice: return "waveform"
+        case .hud: return "macwindow"
+        case .wow: return "gamecontroller"
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var state: CompanionState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(SettingsTab.allCases) { tab in
+                    let active = state.settingsTab == tab
+                    Button {
+                        state.settingsTab = tab
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: tab.icon)
+                                .font(.caption2)
+                            Text(tab.rawValue)
+                                .font(.caption.weight(active ? .semibold : .regular))
+                        }
+                        .foregroundColor(active ? .cyan : .white.opacity(0.65))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(active ? Color.cyan.opacity(0.16) : Color.white.opacity(0.04))
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.2))
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if state.settingsTab == .persona {
+                        SettingsSection(title: "Companion & Style") {
+                    HStack {
+                        Text("Persona Name")
+                            .font(.callout)
+                        Spacer()
+                        TextField("Chromie", text: $state.config.companionName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 160)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("Persona Icon")
+                            .font(.callout)
+                        Spacer()
+                        ForEach(["hourglass.circle.fill", "sparkles", "wand.and.stars", "book.closed.fill", "flame.fill", "bird.fill"], id: \.self) { icon in
+                            Button {
+                                state.config.companionIcon = icon
+                            } label: {
+                                CompanionAvatarView(symbol: icon, size: 22)
+                                    .overlay(
+                                        Circle().stroke(state.config.companionIcon == icon ? Color.cyan : Color.clear, lineWidth: 2)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Text("Response Style")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            InfoHelpBadge(
+                                id: "responseStyle",
+                                text: "Appends the Brief, Normal, or Detailed formatting rule (from brief.md / normal.md / detailed.md) to the bottom of the System Prompt.",
+                                state: state
+                            )
+                        }
+                        Picker("Response Style", selection: $state.config.responseStyle) {
+                            ForEach(ResponseStyle.allCases) { style in
+                                Text(style.rawValue).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        Text(state.config.responseStyle.instruction)
+                            .font(.caption2.weight(.regular))
+                            .foregroundColor(.white.opacity(0.55))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            HStack(spacing: 4) {
+                                Text("System Prompt")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                InfoHelpBadge(
+                                    id: "systemPrompt",
+                                    text: "Combines base.md + your live WoW character & active quests + the selected Response Style rule at the bottom.",
+                                    state: state
+                                )
+                            }
+                            Spacer()
+                            if !state.config.customSystemPrompt.isEmpty {
+                                Button("Reset to Default") {
+                                    state.config.customSystemPrompt = ""
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundColor(.cyan)
+                            } else {
+                                Button("Customize") {
+                                    state.config.customSystemPrompt = LLMClient.defaultBasePrompt(for: state.config)
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundColor(.cyan)
+                            }
+                        }
+                        if state.config.customSystemPrompt.isEmpty {
+                            ScrollView {
+                                Text(LLMClient.systemPrompt(for: state.config, character: state.character))
+                                    .font(.caption2.weight(.regular))
+                                    .foregroundColor(.white.opacity(0.60))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(8)
+                                    .textSelection(.enabled)
+                                    .background(SlimScrollbars())
+                            }
+                            .frame(height: 115)
+                            .background(Color.black.opacity(0.25))
+                            .cornerRadius(6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                            )
+                        } else {
+                            TextEditor(text: $state.config.customSystemPrompt)
+                                .font(.caption)
+                                .frame(height: 115)
+                                .padding(4)
+                                .background(Color.black.opacity(0.25))
+                                .cornerRadius(6)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                                )
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Button("Open Prompts (.md)") {
+                            PromptStore.openFolder()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("Reset .md Defaults") {
+                            PromptStore.resetDefaults()
+                            state.objectWillChange.send()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                    }
+
+                    if state.settingsTab == .ai {
+                        SettingsSection(title: "Chat Inference") {
+                    HStack {
+                        Text("Provider")
+                            .font(.callout)
+                        Spacer()
+                        Picker("Provider", selection: $state.config.provider) {
+                            ForEach(LLMProvider.allCases) { provider in
+                                Text(provider == .custom ? "Custom (OpenAI-Compatible)" : provider.rawValue)
+                                    .tag(provider)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 210)
+                    }
+
+                    if state.config.provider == .ollama {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Ollama Host")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            TextField("http://localhost:11434", text: $state.config.ollamaHost)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    } else {
+                        if state.config.provider == .custom {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Base URL")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                TextField("https://bifrost.example.com/v1", text: $state.config.customBaseURL)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) {
+                                    Text("Tool Bridge")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    InfoHelpBadge(
+                                        id: "toolBridge",
+                                        text: "Controls how server-requested tool calls (like web search) are executed. Auto uses Bifrost's /mcp/tool/execute and falls back cleanly on other OpenAI-compatible gateways.",
+                                        state: state
+                                    )
+                                }
+                                Picker("", selection: $state.config.toolBridgeMode) {
+                                    ForEach(ToolBridgeMode.allCases) { mode in
+                                        Text(mode.rawValue).tag(mode)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(state.config.provider == .custom ? "API Key (optional)" : "\(state.config.provider.rawValue) API Key")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            SecureField("Paste API key...", text: $state.config.apiKey)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Model (blank = \(state.config.provider.defaultModel))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        TextField(state.config.provider.defaultModel, text: $state.config.model)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack(spacing: 6) {
+                        Toggle("Stream responses", isOn: $state.config.useStreaming)
+                            .font(.callout)
+                        InfoHelpBadge(
+                            id: "streamResponses",
+                            text: "Shows words as they arrive via SSE. Turn off if a custom proxy doesn't support streaming.",
+                            state: state
+                        )
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            state.testConnection()
+                        } label: {
+                            if state.isTestingConnection {
+                                HStack(spacing: 5) {
+                                    ProgressView().scaleEffect(0.55)
+                                    Text("Testing...")
+                                }
+                            } else {
+                                Text("Test Connection")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(state.isTestingConnection)
+
+                        Button("Sample /ask") {
+                            state.showSettings = false
+                            let charName = state.character.name
+                            let lvl = max(1, state.character.level)
+                            let cls = state.character.className
+                            let clsFile = state.character.classFile
+                            let payload = "\(charName) | L\(lvl) \(cls) (\(clsFile)) | Darkshore @ 36.2,44.1 | Q: Where should I quest next?"
+                            state.handleIncomingPayload(payload)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if let result = state.connectionTestResult {
+                        Text(result)
+                            .font(.caption)
+                            .foregroundColor(state.connectionTestSuccess ? .green : .red)
+                            .textSelection(.enabled)
+                    }
+                }
+                    }
+
+                    if state.settingsTab == .voice {
+                        SettingsSection(title: "Voice / TTS") {
+                    HStack {
+                        HStack(spacing: 4) {
+                            Text("Provider")
+                                .font(.callout)
+                            InfoHelpBadge(
+                                id: "ttsProvider",
+                                text: "macOS System is free and offline. Custom (OpenAI-Compatible) hits /audio/speech on Bifrost (including Gemini TTS models) or Kokoro/Piper.",
+                                state: state
+                            )
+                        }
+                        Spacer()
+                        Picker("TTS Provider", selection: $state.config.ttsProvider) {
+                            ForEach(TTSProvider.allCases) { p in
+                                Text(p == .custom ? "Custom (OpenAI-Compatible)" : p.rawValue)
+                                    .tag(p)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 210)
+                    }
+
+                    HStack(spacing: 6) {
+                        Toggle("Auto-speak new replies", isOn: $state.config.ttsAutoSpeak)
+                            .font(.callout)
+                        InfoHelpBadge(
+                            id: "ttsAutoSpeak",
+                            text: "Automatically reads new Chromie replies aloud as soon as they finish generating.",
+                            state: state
+                        )
+                    }
+
+                    if state.config.ttsProvider == .system {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("macOS Voice (auto-prefers Premium/Enhanced)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Picker("", selection: $state.config.ttsVoice) {
+                                Text("Auto (Best Available)").tag("")
+                                ForEach(SystemTTSEngine.availableEnglishVoices(), id: \.identifier) { v in
+                                    let q = v.quality == .premium ? " (Premium)" : (v.quality == .enhanced ? " (Enhanced)" : "")
+                                    Text("\(v.name)\(q)").tag(v.identifier)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+                    } else {
+                        if state.config.ttsProvider == .custom || state.config.ttsProvider == .realtime {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(state.config.ttsProvider == .realtime
+                                     ? "WebSocket / Base URL (blank = Chat Inference Custom URL)"
+                                     : "Base URL (blank = Chat Inference Custom URL)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                TextField("https://bifrost.example.com/v1", text: $state.config.ttsBaseURL)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text((state.config.ttsProvider == .custom || state.config.ttsProvider == .realtime) ? "API Key (optional)" : "\(state.config.ttsProvider.rawValue) API Key (blank = reuse)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            SecureField("Optional API key override...", text: $state.config.ttsAPIKey)
+                                .textFieldStyle(.roundedBorder)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Model (blank = \(state.config.ttsProvider.defaultModel))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            TextField(state.config.ttsProvider.defaultModel, text: $state.config.ttsModel)
+                                .textFieldStyle(.roundedBorder)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Voice (blank = \(state.config.ttsProvider.defaultVoice))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Button(state.showVoiceBrowser ? "Hide Voices" : "Browse Voices") {
+                                    state.showVoiceBrowser.toggle()
+                                    if state.showVoiceBrowser {
+                                        state.fetchTTSVoices()
+                                    }
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundColor(.cyan)
+                            }
+                            TextField(state.config.ttsProvider.defaultVoice, text: $state.config.ttsVoice)
+                                .textFieldStyle(.roundedBorder)
+
+                            if state.showVoiceBrowser {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        TextField("Filter voices (e.g. deep, bright, Fenrir)...", text: $state.ttsVoiceSearch)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.caption)
+                                        if state.isFetchingVoices {
+                                            ProgressView().scaleEffect(0.55)
+                                        }
+                                    }
+                                    if let note = state.ttsVoiceCatalogNote {
+                                        Text(note)
+                                            .font(.caption2)
+                                            .foregroundColor(.white.opacity(0.5))
+                                    }
+                                    let q = state.ttsVoiceSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                    let filtered = state.availableTTSVoices.filter {
+                                        q.isEmpty || $0.name.lowercased().contains(q) || $0.description.lowercased().contains(q)
+                                    }
+                                    ScrollView {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            ForEach(filtered.prefix(60)) { v in
+                                                Button {
+                                                    state.config.ttsVoice = v.name
+                                                    state.showVoiceBrowser = false
+                                                } label: {
+                                                    HStack {
+                                                        Text(v.name)
+                                                            .font(.caption.weight(.medium))
+                                                            .foregroundColor(state.config.ttsVoice == v.name ? .cyan : .white)
+                                                        if !v.description.isEmpty {
+                                                            Text("— \(v.description)")
+                                                                .font(.caption2)
+                                                                .foregroundColor(.white.opacity(0.55))
+                                                                .lineLimit(1)
+                                                        }
+                                                        Spacer()
+                                                    }
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 3)
+                                                    .background(state.config.ttsVoice == v.name ? Color.cyan.opacity(0.14) : Color.clear)
+                                                    .cornerRadius(4)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                    .background(SlimScrollbars())
+                                    .frame(maxHeight: 120)
+                                    .background(Color.black.opacity(0.25))
+                                    .cornerRadius(6)
+                                }
+                                .padding(.top, 2)
+                            }
+                        }
+
+                        if state.config.ttsProvider == .gemini || state.config.ttsProvider == .realtime {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) {
+                                    Text("Delivery / Character Style (optional)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                    InfoHelpBadge(
+                                        id: "ttsStyle",
+                                        text: "Describes how the selected voice should perform (e.g. 'deep gravelly orc warrior' or 'upbeat bronze dragon').",
+                                        state: state
+                                    )
+                                }
+                                TextField("e.g. deep gravelly orc warrior, or upbeat timekeeper", text: $state.config.ttsStyle)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                        }
+                    }
+
+                    HStack {
+                        Text("Accent")
+                            .font(.callout)
+                        Spacer()
+                        Picker("TTS Accent", selection: $state.config.ttsAccent) {
+                            ForEach(TTSAccent.allCases) { a in
+                                Text(a.rawValue).tag(a)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 210)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Pitch (\(Int(state.config.ttsPitchCents)) cents)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if abs(state.config.ttsPitchCents) > 1 || abs(state.config.ttsSpeed - 1.0) > 0.01 {
+                                Button("Reset") {
+                                    state.config.ttsPitchCents = 0
+                                    state.config.ttsSpeed = 1.0
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundColor(.cyan)
+                            }
+                        }
+                        Slider(value: $state.config.ttsPitchCents, in: -600...400, step: 25)
+
+                        Text(String(format: "Speed (%.2fx)", state.config.ttsSpeed))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Slider(value: $state.config.ttsSpeed, in: 0.75...1.35, step: 0.05)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            state.testVoice()
+                        } label: {
+                            if state.isTestingVoice {
+                                HStack(spacing: 5) {
+                                    ProgressView().scaleEffect(0.55)
+                                    Text("Testing...")
+                                }
+                            } else {
+                                Text("Test Voice")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(state.isTestingVoice)
+                    }
+
+                    if let result = state.voiceTestResult {
+                        Text(result)
+                            .font(.caption)
+                            .foregroundColor(state.voiceTestSuccess ? .green : .red)
+                            .textSelection(.enabled)
+                    }
+                }
+                    }
+
+                    if state.settingsTab == .hud {
+                        SettingsSection(title: "Overlay") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Opacity (\(Int(state.config.opacity * 100))%)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Slider(value: $state.config.opacity, in: 0.45...1.0)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Font Size (\(Int(state.config.fontScale * 100))%)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if abs(state.config.fontScale - 1.0) > 0.01 {
+                                Button("Reset") {
+                                    state.config.fontScale = 1.0
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundColor(.cyan)
+                            }
+                        }
+                        Slider(value: $state.config.fontScale, in: 0.85...1.45, step: 0.05)
+                    }
+
+                    Toggle("Apply opacity only while WoW is focused", isOn: $state.config.opacityOnlyInWoW)
+                        .font(.callout)
+
+                    Toggle("Minimal in-game HUD (show chrome on hover)", isOn: $state.config.minimalInGame)
+                        .font(.callout)
+
+                    Toggle("Hide overlay while WoW isn't focused", isOn: $state.config.hideOutsideWoW)
+                        .font(.callout)
+
+                    Toggle("Auto-show overlay on /ask", isOn: $state.config.autoShowOnAsk)
+                        .font(.callout)
+                }
+                    }
+
+                    if state.settingsTab == .wow {
+                        SettingsSection(title: "WoW & Permissions") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("WoWChatLog.txt Path")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Button("Detect") {
+                                state.detectLogPath()
+                            }
+                            .font(.caption2.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        TextField("Path to WoWChatLog.txt", text: $state.config.logPath)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { state.restartWatcher() }
+                        if let status = state.logDetectStatus {
+                            Text(status)
+                                .font(.caption2)
+                                .foregroundColor(status.hasPrefix("✓") ? .green : .orange)
+                        }
+                    }
+
+                    Toggle("Auto-refresh character from WoW (WTF)", isOn: $state.config.autoRefreshCharacter)
+                        .font(.callout)
+
+                    Divider().overlay(Color.white.opacity(0.08))
+
+                    HStack(spacing: 8) {
+                        Image(nsImage: Bundle.main.image(forResource: "AppIcon") ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                            .resizable()
+                            .frame(width: 28, height: 28)
+                            .cornerRadius(6)
+                            .onDrag {
+                                NSItemProvider(object: Bundle.main.bundleURL as NSURL)
+                            }
+                            .help("Drag this icon into System Settings → Screen Recording")
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Screen Recording")
+                                .font(.callout)
+                            Text(state.hasScreenPermission ? "Granted (for Snap & PixelBridge)" : "Drag icon or click Allow")
+                                .font(.caption2)
+                                .foregroundColor(state.hasScreenPermission ? .green : .orange)
+                            Text("PixelBridge: \(state.pixelBridgeStatus)")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.5))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer()
+                        Button(state.hasScreenPermission ? "Recheck" : "Allow") {
+                            if !state.hasScreenPermission {
+                                ScreenCapture.requestPermission()
+                            }
+                            state.refreshPermissions()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                    }
+                }
+                .background(SlimScrollbars())
+                .padding(12)
+            }
+        }
+    }
+}
+

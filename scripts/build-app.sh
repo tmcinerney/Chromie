@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Builds build/Chromie.app.
+# Usage: ./scripts/build-app.sh [debug|release] [version]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MODE="${1:-release}"
+VERSION="${2:-0.1.0}"
+APP="$ROOT/build/Chromie.app"
+
+cd "$ROOT"
+
+echo "Building Chromie ($MODE)..."
+swift build -c "$MODE" --package-path app
+
+BIN_DIR="$(swift build -c "$MODE" --package-path app --show-bin-path)"
+BIN="$BIN_DIR/Chromie"
+[[ -f "$BIN" ]] || { echo "Binary not found at $BIN" >&2; exit 1; }
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/Chromie"
+cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+
+sed -e "s/@VERSION@/${VERSION}/" "$ROOT/app/Info.plist.template" > "$APP/Contents/Info.plist"
+
+echo "Built $APP (version $VERSION, mode $MODE)"

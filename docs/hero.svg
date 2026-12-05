@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="Chromie — a lore-grounded World of Warcraft companion for macOS">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b0f16"/>
+      <stop offset="1" stop-color="#131a26"/>
+    </linearGradient>
+    <linearGradient id="bronze" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd977"/>
+      <stop offset="1" stop-color="#d99a2b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#66ccff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#66ccff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="360" fill="url(#bg)"/>
+  <g opacity="0.14" stroke="#66ccff" stroke-width="1">
+    <path d="M0 90h1200M0 180h1200M0 270h1200M150 0v360M300 0v360M450 0v360M600 0v360M750 0v360M900 0v360M1050 0v360"/>
+  </g>
+
+  <circle cx="930" cy="180" r="220" fill="url(#glow)"/>
+
+  <!-- hourglass / timeline sigil -->
+  <g transform="translate(880 180)" fill="none" stroke="url(#bronze)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-58 -78h116"/>
+    <path d="M-58 78h116"/>
+    <path d="M-44 -78c0 44 44 56 44 78s-44 34-44 78"/>
+    <path d="M44 -78c0 44-44 56-44 78s44 34 44 78"/>
+    <path d="M-30 54c14 12 46 12 60 0" stroke="#66ccff" stroke-width="5" opacity="0.9"/>
+    <circle cx="0" cy="-96" r="6" fill="#66ccff" stroke="none"/>
+    <circle cx="0" cy="96" r="6" fill="#66ccff" stroke="none"/>
+  </g>
+
+  <text x="80" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="86" font-weight="700" fill="#ffffff" letter-spacing="-1">Chromie</text>
+  <text x="82" y="196" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" fill="#9fb0c7">A lore-grounded World of Warcraft companion for macOS.</text>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18">
+    <rect x="80" y="232" rx="14" width="126" height="34" fill="#1d2635" stroke="#2c3a4f"/>
+    <text x="100" y="255" fill="#66ccff">macOS 14+</text>
+    <rect x="220" y="232" rx="14" width="96" height="34" fill="#1d2635" stroke="#2c3a4f"/>
+    <text x="240" y="255" fill="#66ccff">Swift</text>
+    <rect x="330" y="232" rx="14" width="86" height="34" fill="#1d2635" stroke="#2c3a4f"/>
+    <text x="350" y="255" fill="#66ccff">MIT</text>
+  </g>
+</svg>

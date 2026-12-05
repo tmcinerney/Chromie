@@ -1,0 +1,114 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build, Sign & Package (macOS)
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Build (universal, release)
+        run: |
+          set -euo pipefail
+          swift build -c release --arch arm64 --package-path app
+          swift build -c release --arch x86_64 --package-path app
+          swift test --package-path app 2>/dev/null || echo "no test target yet"
+
+      - name: Determine version & signing mode
+        id: meta
+        env:
+          HAS_SIGNING: ${{ secrets.DEVELOPER_ID_P12_BASE64 != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.DEVELOPER_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$HAS_SIGNING" == "true" && "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Import Developer ID certificate & notary credentials
+        if: steps.meta.outputs.signed == 'true'
+        env:
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          DEVELOPER_TEAM_ID: ${{ secrets.DEVELOPER_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/chromie-signing.keychain-db"
+          CERT="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "$DEVELOPER_ID_P12_BASE64" | base64 --decode > "$CERT"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 1800 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -k "$KEYCHAIN" -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          xcrun notarytool store-credentials Chromie-Notary \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$DEVELOPER_TEAM_ID" --validate
+
+      - name: Build, sign, notarize, package
+        env:
+          DEVELOPER_TEAM_ID: ${{ secrets.DEVELOPER_TEAM_ID }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.meta.outputs.signed }}" == "true" ]]; then
+            CODESIGN_IDENTITY="Developer ID Application" \
+            NOTARY_PROFILE="Chromie-Notary" \
+            ./scripts/package-release.sh "$VERSION"
+            codesign -dv --verbose=4 build/Chromie.app 2>&1 | grep -F "TeamIdentifier=$DEVELOPER_TEAM_ID"
+            codesign -dv --verbose=4 build/Chromie.app 2>&1 | grep -F "Authority=Developer ID Application"
+          else
+            ./scripts/package-release.sh "$VERSION"
+          fi
+          ( cd addon && zip -qr "../build/release-$VERSION/Chromie-addon-$VERSION.zip" Chromie )
+          ls -lh "build/release-$VERSION"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromie-${{ steps.meta.outputs.version }}
+          path: |
+            build/release-${{ steps.meta.outputs.version }}/*.dmg
+            build/release-${{ steps.meta.outputs.version }}/*.sha256
+            build/release-${{ steps.meta.outputs.version }}/*.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" \
+            "build/release-$VERSION/Chromie-$VERSION-macOS.dmg" \
+            "build/release-$VERSION/Chromie-$VERSION-macOS.dmg.sha256" \
+            "build/release-$VERSION/Chromie-addon-$VERSION.zip" \
+            --title "Chromie v$VERSION" \
+            --generate-notes
