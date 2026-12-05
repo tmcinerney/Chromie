@@ -55,6 +55,12 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Chromie $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    echo "==> Signing DMG"
+    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --verify --verbose=2 "$DMG"
+fi
+
 if [[ "$SIGN_IDENTITY" != "-" && -n "$NOTARY_PROFILE" ]]; then
     echo "==> Notarizing"
     xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
