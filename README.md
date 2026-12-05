@@ -73,6 +73,19 @@ Local STT notes: Parakeet downloads its CoreML model into FluidAudio's cache (`~
 
 API keys live in the macOS login keychain. Questions and context go only to the provider you configure; there is no Chromie server.
 
+## Memory
+
+Chromie keeps a plain-Markdown memory next to its JSON session log (`~/Library/Application Support/Chromie/memory`):
+
+```
+USER.md        preferences and tone (capped ~1.4k chars, injected every session)
+MEMORY.md      durable facts, addon quirks, decisions (capped ~2.2k chars)
+notes/         daily notes, appended as things are learned
+sessions/      one Markdown transcript per chat
+```
+
+`USER.md` + `MEMORY.md` are injected at session start; older material is reached with the `memory_search` tool, which greps all of the above plus session transcripts. The model can write with `memory_write` (`add` / `patch` / `remove`). Everything is editable in your editor — open Settings → WoW → *Open memory folder*.
+
 ## Development
 
 ```bash

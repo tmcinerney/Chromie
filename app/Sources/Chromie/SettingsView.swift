@@ -1025,6 +1025,18 @@ struct SettingsView: View {
                         }
                     }
 
+                    HStack {
+                        Button("Open memory folder…") {
+                            MemoryFiles.ensure()
+                            NSWorkspace.shared.open(MemoryFiles.root)
+                        }
+                        .buttonStyle(ChromeSecondaryButtonStyle())
+                        Text("USER.md, MEMORY.md, notes and session transcripts")
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.45))
+                        Spacer()
+                    }
+
                     Toggle("Auto-refresh character from WoW (WTF)", isOn: $state.config.autoRefreshCharacter)
                         .font(.callout)
 

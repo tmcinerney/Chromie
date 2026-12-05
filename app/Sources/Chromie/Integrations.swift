@@ -50,6 +50,7 @@ final class IntegrationManager: ObservableObject {
         let list: [any LocalIntegration] = [
             QuestieDBIntegration(),
             SavedVariablesIntegration(),
+            MemoryIntegration(),
         ]
         self.integrations = list
         for item in list {
@@ -99,6 +100,85 @@ final class IntegrationManager: ObservableObject {
             }
         }
         return schemas
+    }
+}
+
+// MARK: - Markdown Memory Integration
+
+final class MemoryIntegration: LocalIntegration {
+    let id = "memory_markdown"
+    let displayName = "Markdown memory"
+    let summary = "USER.md, MEMORY.md, daily notes and session transcripts on disk. Searchable with memory_search."
+    var isEnabled = true
+
+    func detectStatus(wowRoot: URL?) -> IntegrationStatus {
+        isEnabled ? .ready("USER.md + MEMORY.md") : .disabled
+    }
+
+    func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
+        MemoryFiles.ensure()
+        let status = detectStatus(wowRoot: wowRoot)
+        Task { @MainActor in onStatusChange(status) }
+    }
+
+    func toolSchemas() -> [[String: Any]] {
+        [
+            [
+                "type": "function",
+                "function": [
+                    "name": "memory_search",
+                    "description": "Search Chromie's markdown memory and past session transcripts.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": ["query": ["type": "string"], "limit": ["type": "integer"]],
+                        "required": ["query"]
+                    ]
+                ]
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "memory_write",
+                    "description": "Add, patch or remove a durable memory entry. target=memory for facts, target=user for preferences.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "target": ["type": "string", "enum": ["memory", "user"]],
+                            "action": ["type": "string", "enum": ["add", "patch", "remove"]],
+                            "content": ["type": "string"],
+                            "old_text": ["type": "string"]
+                        ],
+                        "required": ["target", "action"]
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    func canHandle(toolName: String) -> Bool {
+        isEnabled && (toolName == "memory_search" || toolName == "memory_write")
+    }
+
+    func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
+        let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]) ?? [:]
+        switch toolName {
+        case "memory_search":
+            let query = args["query"] as? String ?? ""
+            let limit = args["limit"] as? Int ?? 8
+            return MemoryFiles.search(query, limit: max(1, min(limit, 20)))
+        case "memory_write":
+            let target = args["target"] as? String ?? "memory"
+            let action = args["action"] as? String ?? "add"
+            do {
+                return try MemoryFiles.update(target: target, action: action,
+                                              content: args["content"] as? String,
+                                              oldText: args["old_text"] as? String)
+            } catch {
+                return "Memory write failed: \(error.localizedDescription)"
+            }
+        default:
+            return "Unsupported memory tool."
+        }
     }
 }
 

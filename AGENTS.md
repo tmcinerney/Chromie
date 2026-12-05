@@ -33,6 +33,7 @@ app/Sources/Chromie/
   PixelBridge.swift               ScreenCaptureKit pixel decode
   MarkdownView.swift              block parser, inline linkify for coordinates
   MemoryStore.swift               sessions.json, WTF parsing, log path detection
+  MemoryFiles.swift               USER.md/MEMORY.md, notes, session transcripts, search/write
 addon/Chromie/                     Core.lua, Modules/Companion.lua, Modules/Coords.lua
 scripts/                           build-app.sh, package-release.sh, setup-notarization.sh, install-addon.sh
 docs/                              hero.png, screenshot.png, settings.png
@@ -81,6 +82,7 @@ Bifrost facts that matter: `/v1/realtime` works with `gemini/gemini-4-live`; `/v
 - Chrome tokens (`Chrome.headerHeight/rowHeight/iconFrame/pickerWidth/gold/arcane`) are the only layout/color primitives. Primary buttons use `GoldProminentButtonStyle`, secondary `ChromeSecondaryButtonStyle`; no raw `.cyan` or system accent for chrome.
 - Settings sections take `helpID/helpText/helpState` for the `?` badge and `trailing` for header actions.
 - API keys: keychain only; `CompanionConfig.save()` must strip keys from `providerProfiles` and legacy `apiKey`/`ttsAPIKey`/`sttAPIKey`.
+- Memory: `MemoryFiles` owns `~/Library/Application Support/Chromie/memory` — USER.md (1375 chars), MEMORY.md (2200), `notes/YYYY-MM-DD.md`, `sessions/<slug>-<id>.md`. `MemoryStore.save` mirrors sessions to Markdown. Prompt injection happens in `LLMClient.systemPrompt` via `curatedBlock()`; tools `memory_search`/`memory_write` live in `MemoryIntegration`.
 - SavedVariables contract: `ChromieDB.lastAsk = { question, context, quests, time }`, `ChromieDB.character = { name, realm, level, class, classFile, race, faction, zone, sex, quests }`. Parsing lives in `MemoryStore`.
 - Chat input is a `ChatEdit_SendText` wrapper plus tab focus hook; `/`-prefixed text must pass through untouched. Never echo the question into chat (it gets read aloud by accessibility TTS).
 - TTS must narrate, not recite markdown: `SpeechQueue.cleanForSpeech` strips list markers/headings/code/URLs and rewrites line breaks into sentences. Realtime engines get an explicit "read aloud, never answer" instruction.

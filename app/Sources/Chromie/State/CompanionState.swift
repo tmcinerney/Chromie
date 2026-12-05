@@ -118,6 +118,8 @@ final class CompanionState: ObservableObject {
 
     init() {
         LegacyMigration.runIfNeeded()
+        MemoryFiles.ensure()
+        MemoryFiles.syncSessions(MemoryStore.load().sessions)
         speechInput.$isRecording
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.isRecordingVoice = $0 }

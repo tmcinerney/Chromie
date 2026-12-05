@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.33 — 2026-09-05
+
+- Markdown memory: `USER.md`, `MEMORY.md`, daily notes and per-session transcripts under `~/Library/Application Support/Chromie/memory`; curated files injected at session start; `memory_search` / `memory_write` tools; session mirroring on every save; "Open memory folder" in settings; `--memory-add` / `--memory-search` CLI helpers.
+
 ## 0.1.32 — 2026-09-05
 
 - Realtime TTS no longer sends an instruction prefix as part of the spoken text; the reader framing lives only in the session instruction, so Gemini can't read the guidance aloud.

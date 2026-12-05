@@ -216,6 +216,7 @@ enum MemoryStore {
     static func save(_ memory: PersistedMemory) {
         guard let data = try? JSONEncoder().encode(memory) else { return }
         try? data.write(to: fileURL, options: .atomic)
+        MemoryFiles.syncSessions(memory.sessions)
     }
 
     static func listCharactersFromWTF(logPath: String) -> [CharacterProfile] {

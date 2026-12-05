@@ -4,6 +4,23 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let flag = CommandLine.arguments.firstIndex(of: "--memory-add"),
+           flag + 2 < CommandLine.arguments.count {
+            let target = CommandLine.arguments[flag + 1]
+            let content = CommandLine.arguments[flag + 2]
+            do {
+                print(try MemoryFiles.update(target: target, action: "add", content: content, oldText: nil))
+                exit(0)
+            } catch {
+                fputs("memory-add failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
+        if let flag = CommandLine.arguments.firstIndex(of: "--memory-search"),
+           flag + 1 < CommandLine.arguments.count {
+            print(MemoryFiles.search(CommandLine.arguments[flag + 1], limit: 10))
+            exit(0)
+        }
         if let flag = CommandLine.arguments.firstIndex(of: "--stt-test"),
            flag + 1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[flag + 1]

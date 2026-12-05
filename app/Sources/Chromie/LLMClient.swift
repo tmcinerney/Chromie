@@ -466,7 +466,8 @@ struct LLMClient {
         }
         let custom = config.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = custom.isEmpty ? defaultBasePrompt(for: config) : custom
-        return "\(base)\(charLine)\n\nFormatting: \(config.responseStyle.instruction)"
+        let memory = MemoryFiles.curatedBlock()
+        return "\(base)\(charLine)\(memory)\n\nFormatting: \(config.responseStyle.instruction)"
     }
 
     private static func resolvedModel(for config: CompanionConfig) -> String {
