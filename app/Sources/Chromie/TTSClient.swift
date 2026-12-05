@@ -838,6 +838,9 @@ final class SpeechQueue {
         isLoopRunning = false
         onAllFinished = nil
         engine?.stop()
+        // Drop the engine instance too: reusing it can replay stale buffers.
+        engine = nil
+        engineProvider = nil
     }
 
     private func runLoop(config: CompanionConfig, gen: Int) {

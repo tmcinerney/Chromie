@@ -68,6 +68,7 @@ final class CompanionState: ObservableObject {
     @Published var pixelBridgeStatus: String = "Idle"
     @Published var speakingEntryID: UUID?
     @Published var copiedWayLabel: String?
+    @Published var copiedWayEntry: UUID?
     @Published var config: CompanionConfig = .load() {
         didSet {
             config.save()
@@ -472,24 +473,29 @@ final class CompanionState: ObservableObject {
             speakingEntryID = nil
             return
         }
+        // Speak from the authoritative entry in the current session; a stale
+        // SwiftUI view can otherwise hand us text from a previous session.
+        guard let current = entries.first(where: { $0.id == entry.id }) else { return }
         testVoiceEngine?.stop()
-        let targetID = entry.id
+        let targetID = current.id
         speakingEntryID = targetID
-        speechQueue.replaceAndSpeak(entry.answer, config: config) { [weak self] in
+        speechQueue.replaceAndSpeak(current.answer, config: config) { [weak self] in
             if self?.speakingEntryID == targetID {
                 self?.speakingEntryID = nil
             }
         }
     }
 
-    func copyWay(x: String, y: String) {
+    func copyWay(x: String, y: String, entryID: UUID? = nil) {
         let cmd = "/way \(x) \(y)"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(cmd, forType: .string)
         copiedWayLabel = cmd
+        copiedWayEntry = entryID
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             if self?.copiedWayLabel == cmd {
                 self?.copiedWayLabel = nil
+                self?.copiedWayEntry = nil
             }
         }
     }

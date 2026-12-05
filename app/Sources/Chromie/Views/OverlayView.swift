@@ -450,7 +450,7 @@ struct OverlayView: View {
                                                     .foregroundColor(.secondary)
                                             }
                                         } else {
-                                            MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale, onWay: { x, y in state.copyWay(x: x, y: y) })
+                                            MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale, onWay: { x, y in state.copyWay(x: x, y: y, entryID: entry.id) })
                                                 .environment(\.openURL, OpenURLAction { url in
                                                     guard url.scheme == "chromie-way" else { return .systemAction }
                                                     let pair = url.absoluteString.replacingOccurrences(of: "chromie-way:", with: "")
@@ -458,12 +458,13 @@ struct OverlayView: View {
                                                     guard parts.count == 2 else { return .systemAction }
                                                     state.copyWay(
                                                         x: parts[0].trimmingCharacters(in: .whitespaces),
-                                                        y: parts[1].trimmingCharacters(in: .whitespaces)
+                                                        y: parts[1].trimmingCharacters(in: .whitespaces),
+                                                        entryID: entry.id
                                                     )
                                                     return .handled
                                                 })
 
-                                            if let copied = state.copiedWayLabel {
+                                            if state.copiedWayEntry == entry.id, let copied = state.copiedWayLabel {
                                                 Label("Copied \(copied)", systemImage: "mappin.and.ellipse")
                                                     .font(.caption2)
                                                     .foregroundColor(.green)

@@ -128,21 +128,50 @@ struct MarkdownBlocksView: View {
     )
 
     static func linkifiedCoords(_ raw: String) -> String {
-        guard let regex = coordRegex else { return raw }
-        let ns = raw as NSString
-        var out = ""
-        var last = 0
-        for m in regex.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
-            let xs = ns.substring(with: m.range(at: 1))
-            let ys = ns.substring(with: m.range(at: 2))
-            guard let xv = Double(xs), let yv = Double(ys),
-                  xv > 0, xv <= 100, yv > 0, yv <= 100 else { continue }
-            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
-            out += "[\(ns.substring(with: m.range))](chromie-way:\(xs),\(ys))"
-            last = m.range.location + m.range.length
+        guard let parenRegex = coordRegex else { return raw }
+        // 1) "(36, 44)" → sentinel so the bare pass can't re-link it.
+        let parenPattern = "\\(\\s*(\\d{1,2}(?:\\.\\d+)?)\\s*,\\s*(\\d{1,2}(?:\\.\\d+)?)\\s*\\)"
+        var held: [(String, String)] = []
+        var text = raw
+        if let regex = try? NSRegularExpression(pattern: parenPattern) {
+            let ns = text as NSString
+            var out = ""
+            var last = 0
+            for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let xs = ns.substring(with: m.range(at: 1))
+                let ys = ns.substring(with: m.range(at: 2))
+                guard let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 else { continue }
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+                held.append((xs, ys))
+                out += "\u{F8FF}\(held.count - 1)\u{F8FF}"
+                last = m.range.location + m.range.length
+            }
+            out += ns.substring(from: last)
+            text = out
         }
-        out += ns.substring(from: last)
-        return out
+
+        // 2) Bare "36, 44" → link.
+        let ns2 = text as NSString
+        var out2 = ""
+        var last2 = 0
+        for m in parenRegex.matches(in: text, range: NSRange(location: 0, length: ns2.length)) {
+            let xs = ns2.substring(with: m.range(at: 1))
+            let ys = ns2.substring(with: m.range(at: 2))
+            guard let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 else { continue }
+            out2 += ns2.substring(with: NSRange(location: last2, length: m.range.location - last2))
+            out2 += "[\(ns2.substring(with: m.range))](chromie-way:\(xs),\(ys))"
+            last2 = m.range.location + m.range.length
+        }
+        out2 += ns2.substring(from: last2)
+        text = out2
+
+        // 3) Sentinels → parenthesised links (no visible brackets).
+        for (i, pair) in held.enumerated() {
+            let token = "\u{F8FF}\(i)\u{F8FF}"
+            let link = "[\(pair.0), \(pair.1)](chromie-way:\(pair.0),\(pair.1))"
+            text = text.replacingOccurrences(of: token, with: link)
+        }
+        return text
     }
 
     static func inlineAttributed(_ raw: String) -> AttributedString {

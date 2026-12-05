@@ -67,14 +67,16 @@ struct InlineRichText: View {
                         HStack(spacing: 3) {
                             Image(systemName: "mappin.and.ellipse")
                                 .font(.system(size: 9 * fontScale, weight: .semibold))
+                                .foregroundColor(Chrome.gold)
                             Text(token.text.replacingOccurrences(of: ",", with: ", "))
-                                .font(.system(size: 12 * fontScale, weight: .medium))
+                                .font(.system(size: 11.5 * fontScale, weight: .medium))
                                 .monospacedDigit()
                         }
-                        .foregroundColor(Color(red: 0.09, green: 0.07, blue: 0.02))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(Chrome.gold.opacity(0.92)))
+                        .foregroundColor(Chrome.arcane)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 0.5)
+                        .background(Capsule().fill(Chrome.arcane.opacity(0.16)))
+                        .overlay(Capsule().stroke(Chrome.arcane.opacity(0.45), lineWidth: 0.75))
                     }
                     .buttonStyle(.plain)
                     .help("Copy /way \(x) \(y)")

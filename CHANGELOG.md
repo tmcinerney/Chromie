@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.13 — 2026-09-05
+
+- Waypoint pills: parentheses are consumed (no stray "(" around a pill), restyled as arcane-blue capsules with a gold pin instead of solid gold, and "Copied /way …" feedback is scoped to the entry that was clicked.
+- Speech: clicking a speaker button now resolves the answer from the current session by id, and the speech queue drops its engine on stop so a stale buffer can't read a previous reply.
+
 ## 0.1.12 — 2026-09-05
 
 - Coordinates render as inline gold pills inside answers ("📍 36, 44") with a real button hit target, wrapping with the text instead of plain cyan links.
