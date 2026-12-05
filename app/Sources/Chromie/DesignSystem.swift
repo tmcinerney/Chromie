@@ -56,3 +56,19 @@ struct GoldProminentButtonStyle: ButtonStyle {
             )
     }
 }
+
+
+/// Secondary action: same metrics as the gold primary so button rows line up.
+struct ChromeSecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.caption.weight(.semibold))
+            .foregroundColor(.white.opacity(0.85))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: Chrome.chipRadius, style: .continuous)
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.10 : 0.14))
+            )
+    }
+}

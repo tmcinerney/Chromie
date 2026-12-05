@@ -37,11 +37,30 @@ enum TTSProvider: String, CaseIterable, Identifiable, Codable {
     case system = "macOS System"
     case openai = "OpenAI"
     case gemini = "Gemini"
-    case custom = "Custom"
-    case realtime = "Realtime (WebSocket)"
     case geminiLive = "Gemini Live (direct)"
+    case realtime = "Realtime gateway (WebSocket)"
+    case custom = "Custom (OpenAI-compatible)"
 
     var id: String { rawValue }
+
+    var label: String { rawValue }
+
+    var help: String {
+        switch self {
+        case .system:
+            return "Offline macOS voices (free). No API key."
+        case .openai:
+            return "OpenAI /audio/speech with a preset voice."
+        case .gemini:
+            return "Gemini text-to-speech over HTTP (generateContent). One request per reply; simpler, slightly more latency."
+        case .geminiLive:
+            return "Gemini Live over a direct WebSocket (BidiGenerateContent). Streams audio as it is generated; needs a Gemini API key, not a gateway."
+        case .realtime:
+            return "OpenAI-Realtime-shaped WebSocket through your gateway (Bifrost/Azure/Nova Sonic/Gemini via gateway). Model is provider/model, e.g. gemini/gemini-4-live."
+        case .custom:
+            return "Any OpenAI-compatible /audio/speech endpoint (Bifrost, Kokoro, Piper, LM Studio bridges)."
+        }
+    }
 
     var defaultModel: String {
         switch self {

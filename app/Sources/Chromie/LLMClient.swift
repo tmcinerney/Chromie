@@ -9,6 +9,8 @@ enum LLMProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var label: String { self == .custom ? "Custom (OpenAI-compatible)" : rawValue }
+
     var defaultModel: String {
         switch self {
         case .anthropic: return "claude-sonnet-4-20250514"

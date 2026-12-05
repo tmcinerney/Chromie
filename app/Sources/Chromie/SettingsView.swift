@@ -230,14 +230,14 @@ struct SettingsView: View {
                         Button("Open Prompts (.md)") {
                             PromptStore.openFolder()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(ChromeSecondaryButtonStyle())
                         .controlSize(.small)
 
                         Button("Reset .md Defaults") {
                             PromptStore.resetDefaults()
                             state.objectWillChange.send()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(ChromeSecondaryButtonStyle())
                         .controlSize(.small)
                     }
                 }
@@ -349,7 +349,7 @@ struct SettingsView: View {
                             let payload = "\(charName) | L\(lvl) \(cls) (\(clsFile)) | Darkshore @ 36.2,44.1 | Q: Where should I quest next?"
                             state.handleIncomingPayload(payload)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(ChromeSecondaryButtonStyle())
                         .controlSize(.small)
                     }
 
@@ -377,13 +377,17 @@ struct SettingsView: View {
                         Spacer()
                         Picker("TTS Provider", selection: $state.config.ttsProvider) {
                             ForEach(TTSProvider.allCases) { p in
-                                Text(p == .custom ? "Custom (OpenAI-Compatible)" : p.rawValue)
-                                    .tag(p)
+                                Text(p.label).tag(p)
                             }
                         }
                         .labelsHidden()
                         .frame(width: Chrome.pickerWidth, alignment: .trailing)
                     }
+
+                    Text(state.config.ttsProvider.help)
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 6) {
                         Toggle("Auto-speak new replies", isOn: $state.config.ttsAutoSpeak)
@@ -432,11 +436,20 @@ struct SettingsView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Model (blank = \(state.config.ttsProvider.defaultModel))")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
-                            TextField(state.config.ttsProvider.defaultModel, text: $state.config.ttsModel)
+                            HStack {
+                                Text("Model")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                if !state.config.ttsModel.isEmpty {
+                                    Button("Use default") { state.config.ttsModel = "" }
+                                        .font(.caption2).buttonStyle(.plain).foregroundColor(Chrome.gold)
+                                }
+                            }
+                            TextField(state.config.ttsModel.isEmpty ? state.config.ttsProvider.defaultModel : "", text: $state.config.ttsModel)
                                 .textFieldStyle(.roundedBorder)
+                            Text("Default: \(state.config.ttsProvider.defaultModel)")
+                                .font(.caption2).foregroundColor(.white.opacity(0.4))
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
@@ -615,7 +628,7 @@ struct SettingsView: View {
                                 Spacer()
                                 Picker("STT Provider", selection: $state.config.sttProvider) {
                                     ForEach(STTProvider.allCases) { p in
-                                        Text(p.rawValue).tag(p)
+                                        Text(p.label).tag(p)
                                     }
                                 }
                                 .labelsHidden()
@@ -655,11 +668,13 @@ struct SettingsView: View {
                                 }
                                 if state.config.sttProvider != .apple {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text("Model (blank = \(state.config.sttProvider.defaultModel))")
+                                        Text("Model")
                                             .font(.caption.weight(.semibold))
                                             .foregroundColor(.secondary)
-                                        TextField(state.config.sttProvider.defaultModel, text: $state.config.sttModel)
+                                        TextField(state.config.sttModel.isEmpty ? state.config.sttProvider.defaultModel : "", text: $state.config.sttModel)
                                             .textFieldStyle(.roundedBorder)
+                                        Text("Default: \(state.config.sttProvider.defaultModel)")
+                                            .font(.caption2).foregroundColor(.white.opacity(0.4))
                                     }
                                 }
                             }
@@ -863,7 +878,7 @@ struct SettingsView: View {
                                 state.detectLogPath()
                             }
                             .font(.caption2.weight(.medium))
-                            .buttonStyle(.bordered)
+                            .buttonStyle(ChromeSecondaryButtonStyle())
                             .controlSize(.small)
                         }
                         TextField("Path to WoWChatLog.txt", text: $state.config.logPath)
@@ -914,7 +929,7 @@ struct SettingsView: View {
                             }
                             state.refreshPermissions()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(ChromeSecondaryButtonStyle())
                         .controlSize(.small)
                     }
                 }
@@ -923,6 +938,7 @@ struct SettingsView: View {
                 .background(SlimScrollbars())
                 .padding(12)
                 .controlSize(.small)
+                .tint(Chrome.gold)
             }
         }
     }

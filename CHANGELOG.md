@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.12 — 2026-09-05
+
+- Coordinates render as inline gold pills inside answers ("📍 36, 44") with a real button hit target, wrapping with the text instead of plain cyan links.
+- Provider pickers unified: same labels across inference, TTS, and STT; Custom (OpenAI-compatible) is last everywhere; TTS providers explain System vs Gemini (HTTP) vs Gemini Live (direct WebSocket) vs Realtime gateway vs Custom.
+- Defaults are explicit: model/voice fields show "Default: …" and a "Use default" action instead of relying on blank placeholders.
+
 ## 0.1.11 — 2026-09-05
 
 - Security: per-target API keys (a voice/STT request can no longer borrow the active chat provider's key); legacy plaintext keys are scrubbed from UserDefaults and skipped during migration.

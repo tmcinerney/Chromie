@@ -64,37 +64,44 @@ struct ChromieMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button(state.shouldShowOverlay ? "Hide Overlay (⌘⇧B)" : "Show Overlay (⌘⇧B)") {
+        Button(state.shouldShowOverlay ? "Hide Overlay" : "Show Overlay") {
             state.toggleOverlay()
         }
-        Button(state.isWatching ? "Pause Log Watcher" : "Start Log Watcher") {
-            state.toggleWatching()
-        }
-        Button(state.isClickThrough ? "Disable Click-Through (⌘⇧L)" : "Enable Click-Through (⌘⇧L)") {
-            state.toggleClickThrough()
-        }
-        Button("Snap Screenshot") {
-            state.snapScreenshot()
-        }
-        Button("Settings...") {
+        .keyboardShortcut("b", modifiers: [.command, .shift])
+
+        Button("Settings…") {
             state.showSettings = true
             state.setOverlayVisible(true)
         }
+        .keyboardShortcut(",", modifiers: .command)
+
         Button("New Chat") {
             state.newChat()
             state.isPinnedVisible = true
             state.setOverlayVisible(true)
         }
+
         Divider()
-        Button("About Chromie") {
-            openWindow(id: "about")
+
+        Menu("Overlay") {
+            Toggle("Click-through", isOn: Binding(
+                get: { state.isClickThrough },
+                set: { _ in state.toggleClickThrough() }
+            ))
+            Toggle("Watch chat log", isOn: Binding(
+                get: { state.isWatching },
+                set: { _ in state.toggleWatching() }
+            ))
+            Divider()
+            Button("Snap Screenshot") { state.snapScreenshot() }
+            Button("Collapse to Title Bar") { state.toggleCollapsed() }
         }
-        Button("Clear History") {
-            state.clearHistory()
-        }
-        Button("Quit") {
-            NSApplication.shared.terminate(nil)
-        }
+
+        Divider()
+
+        Button("About Chromie") { openWindow(id: "about") }
+        Button("Quit Chromie") { NSApplication.shared.terminate(nil) }
+            .keyboardShortcut("q", modifiers: .command)
     }
 }
 

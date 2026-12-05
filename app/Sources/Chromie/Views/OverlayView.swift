@@ -450,7 +450,7 @@ struct OverlayView: View {
                                                     .foregroundColor(.secondary)
                                             }
                                         } else {
-                                            MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale)
+                                            MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale, onWay: { x, y in state.copyWay(x: x, y: y) })
                                                 .environment(\.openURL, OpenURLAction { url in
                                                     guard url.scheme == "chromie-way" else { return .systemAction }
                                                     let pair = url.absoluteString.replacingOccurrences(of: "chromie-way:", with: "")

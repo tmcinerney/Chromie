@@ -26,6 +26,7 @@ private enum MarkdownBlock: Identifiable {
 struct MarkdownBlocksView: View {
     let text: String
     var fontScale: Double = 1.0
+    var onWay: ((String, String) -> Void)? = nil
 
     private var bodyFont: Font { .system(size: 13 * fontScale) }
     private var headingFont: Font { .system(size: 13.5 * fontScale, weight: .semibold) }
@@ -47,10 +48,7 @@ struct MarkdownBlocksView: View {
                         Text("•")
                             .font(.system(size: 13 * fontScale, weight: .bold))
                             .foregroundColor(.cyan.opacity(0.85))
-                        Text(Self.cachedInlineAttributed(content))
-                            .font(bodyFont)
-                            .foregroundColor(.white.opacity(0.90))
-                            .fixedSize(horizontal: false, vertical: true)
+                        InlineRichText(raw: content, fontScale: fontScale, onWay: onWay)
                             .textSelection(.enabled)
                     }
                     .padding(.leading, 2)
@@ -62,10 +60,7 @@ struct MarkdownBlocksView: View {
                             .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.35))
                             .frame(minWidth: 16, alignment: .trailing)
                             .padding(.top, 2)
-                        Text(Self.cachedInlineAttributed(content))
-                            .font(bodyFont)
-                            .foregroundColor(.white.opacity(0.90))
-                            .fixedSize(horizontal: false, vertical: true)
+                        InlineRichText(raw: content, fontScale: fontScale, onWay: onWay)
                             .textSelection(.enabled)
                     }
 
@@ -119,10 +114,7 @@ struct MarkdownBlocksView: View {
                     }
 
                 case .paragraph(let content, _):
-                    Text(Self.cachedInlineAttributed(content))
-                        .font(bodyFont)
-                        .foregroundColor(.white.opacity(0.90))
-                        .fixedSize(horizontal: false, vertical: true)
+                    InlineRichText(raw: content, fontScale: fontScale, onWay: onWay)
                         .textSelection(.enabled)
                 }
             }

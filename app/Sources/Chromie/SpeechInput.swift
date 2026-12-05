@@ -10,6 +10,8 @@ enum STTProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var label: String { rawValue }
+
     var defaultModel: String {
         switch self {
         case .apple: return ""
