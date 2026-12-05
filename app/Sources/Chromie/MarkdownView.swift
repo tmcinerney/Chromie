@@ -296,8 +296,7 @@ struct MarkdownBlocksView: View {
         let alt = String(line[line.index(line.startIndex, offsetBy: 2)..<mid.lowerBound])
         let urlStr = String(line[mid.upperBound..<line.index(before: line.endIndex)])
         guard let url = URL(string: urlStr),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else { return nil }
+              url.scheme?.lowercased() == "https" else { return nil }
         return (alt, url)
     }
 }

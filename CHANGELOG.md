@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11 — 2026-09-05
+
+- Security: per-target API keys (a voice/STT request can no longer borrow the active chat provider's key); legacy plaintext keys are scrubbed from UserDefaults and skipped during migration.
+- Security: Gemini auth moves from `?key=` query strings to `x-goog-api-key`; markdown image rendering is https-only; chat-log `/ask` injection is opt-in (`allowChatLogAsks`, default off).
+- Release: app code-signed with `com.apple.security.device.audio-input`; CI runs with read-only token and publishes from a separate write job; tag releases fail closed without signing secrets; unsafe version strings and shared `/tmp` paths removed from scripts.
+- Copy: tagline and hero clarify "answers in character" instead of "lore-grounded"; repo description updated.
+
 ## 0.1.10 — 2026-12-05
 
 - Realtime TTS: verified Bifrost proxies Gemini Live through `/v1/realtime`; default model is back to `gemini/gemini-4-live` and the incorrect "gemini unsupported" guard is removed. Direct "Gemini Live" provider retained.

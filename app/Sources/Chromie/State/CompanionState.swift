@@ -506,7 +506,10 @@ final class CompanionState: ObservableObject {
     private func startWatcher() {
         let logURL = URL(fileURLWithPath: config.logPath)
         let logWatcher = LogWatcher(logURL: logURL) { [weak self] payload in
-            self?.handleIncomingPayload(payload)
+            // The addon never writes the marker to chat, so a chat-log match means
+            // another player typed it: opt-in only, to avoid prompt injection.
+            guard let self, self.config.allowChatLogAsks else { return }
+            self.handleIncomingPayload(payload)
         }
         logWatcher.start()
         watcher = logWatcher

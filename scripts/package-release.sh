@@ -11,6 +11,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${1:-0.1.0}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+    echo "error: refusing unsafe version string: $VERSION" >&2
+    exit 1
+fi
 SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 ENTITLEMENTS="${ENTITLEMENTS:-}"
@@ -30,13 +34,15 @@ swift build -c release --arch arm64 --scratch-path app/.build/arm64 --package-pa
 swift build -c release --arch x86_64 --scratch-path app/.build/x86_64 --package-path app
 ARM_BIN="$ROOT/app/.build/arm64/release/Chromie"
 X86_BIN="$ROOT/app/.build/x86_64/release/Chromie"
-lipo -create "$ARM_BIN" "$X86_BIN" -output /tmp/chromie-universal
-lipo -info /tmp/chromie-universal
+UNIVERSAL="$(mktemp -t chromie-universal)"
+lipo -create "$ARM_BIN" "$X86_BIN" -output "$UNIVERSAL"
+lipo -info "$UNIVERSAL"
 
 rm -rf "$APP" "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT"
 
-cp /tmp/chromie-universal "$APP/Contents/MacOS/Chromie"
+cp "$UNIVERSAL" "$APP/Contents/MacOS/Chromie"
+rm -f "$UNIVERSAL"
 chmod +x "$APP/Contents/MacOS/Chromie"
 cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$APP/Contents/Resources/Chromie-addon"
@@ -47,6 +53,9 @@ sed -e "s/@VERSION@/${VERSION}/" "$ROOT/app/Info.plist.template" > "$APP/Content
 
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
     echo "==> Signing with $SIGN_IDENTITY (hardened runtime)"
+    if [[ -z "$ENTITLEMENTS" && -f "$ROOT/app/Chromie.entitlements" ]]; then
+        ENTITLEMENTS="$ROOT/app/Chromie.entitlements"
+    fi
     SIGN_ARGS=(--force --options runtime --timestamp --sign "$SIGN_IDENTITY")
     [[ -n "$ENTITLEMENTS" ]] && SIGN_ARGS+=(--entitlements "$ENTITLEMENTS")
     codesign "${SIGN_ARGS[@]}" "$APP"

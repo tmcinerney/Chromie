@@ -20,9 +20,12 @@ enum LegacyMigration {
         let current = UserDefaults.standard
         guard current.object(forKey: "provider") == nil else { return }
 
+        let secretKeys: Set<String> = ["apiKey", "ttsAPIKey", "sttAPIKey"]
         for (key, value) in oldDomain where !key.hasPrefix("com.apple.") && !key.hasPrefix("NS") {
+            guard !secretKeys.contains(key) else { continue }
             current.set(value, forKey: key)
         }
+        for key in secretKeys { old.removeObject(forKey: key) }
     }
 
     private static func migrateFiles() {

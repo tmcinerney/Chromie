@@ -198,6 +198,7 @@ struct CompanionConfig {
     var sttAPIKey: String
     var sttAutoSend: Bool
     var sttLanguage: String
+    var allowChatLogAsks: Bool
 
     var apiKey: String {
         get {
@@ -211,6 +212,15 @@ struct CompanionConfig {
             p.apiKey = ""
             profiles[provider.rawValue] = p
         }
+    }
+
+    /// Key for a *specific* target provider. Never falls back to the active chat
+    /// provider's key, so a voice/STT request can't leak another vendor's secret.
+    func key(for target: LLMProvider) -> String {
+        if target == provider { return apiKey }
+        let legacy = profiles[target.rawValue]?.apiKey ?? ""
+        if !legacy.isEmpty { return legacy }
+        return Keychain.string(for: "llm.\(target.rawValue)") ?? ""
     }
 
     var model: String {
@@ -315,6 +325,12 @@ struct CompanionConfig {
             Keychain.set(profile.apiKey, for: "llm.\(key)")
             loadedProfiles[key]?.apiKey = ""
         }
+        d.removeObject(forKey: "apiKey")
+        d.removeObject(forKey: "ttsAPIKey")
+        d.removeObject(forKey: "sttAPIKey")
+        if let sanitized = try? JSONEncoder().encode(loadedProfiles) {
+            d.set(sanitized, forKey: "providerProfiles")
+        }
 
         return CompanionConfig(
             provider: defaultProvider,
@@ -348,7 +364,8 @@ struct CompanionConfig {
             sttBaseURL: d.string(forKey: "sttBaseURL") ?? "",
             sttAPIKey: Keychain.string(for: "stt") ?? d.string(forKey: "sttAPIKey") ?? "",
             sttAutoSend: d.object(forKey: "sttAutoSend") != nil ? d.bool(forKey: "sttAutoSend") : false,
-            sttLanguage: d.string(forKey: "sttLanguage") ?? "en-US"
+            sttLanguage: d.string(forKey: "sttLanguage") ?? "en-US",
+            allowChatLogAsks: d.object(forKey: "allowChatLogAsks") != nil ? d.bool(forKey: "allowChatLogAsks") : false
         )
     }
 
@@ -395,6 +412,7 @@ struct CompanionConfig {
         d.removeObject(forKey: "sttAPIKey")
         d.set(sttAutoSend, forKey: "sttAutoSend")
         d.set(sttLanguage, forKey: "sttLanguage")
+        d.set(allowChatLogAsks, forKey: "allowChatLogAsks")
     }
 }
 
@@ -1071,7 +1089,9 @@ struct LLMClient {
     }
 
     private static func callGemini(messages: [LLMMessage], system: String, apiKey: String, model: String) async throws -> String {
-        let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)")!
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            throw LLMError.invalidURL("Gemini model")
+        }
         let formatted = messages.map { msg -> [String: Any] in
             var parts: [[String: Any]] = [["text": msg.content]]
             if let b64 = msg.imageBase64 {
@@ -1084,7 +1104,7 @@ struct LLMClient {
         }
         let req = try makeRequest(
             url: url,
-            headers: [:],
+            headers: ["x-goog-api-key": apiKey],
             body: [
                 "system_instruction": ["parts": [["text": system]]],
                 "contents": formatted

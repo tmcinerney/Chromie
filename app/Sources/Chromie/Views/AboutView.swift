@@ -26,7 +26,7 @@ struct AboutView: View {
                 Text("Version \(version) (\(build))")
                     .font(.caption)
                     .foregroundColor(.secondary)
-                Text("A lore-grounded World of Warcraft companion for macOS.")
+                Text("World of Warcraft answers in character, with your character's real level, zone, and quests.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

@@ -177,14 +177,18 @@ final class SpeechInput: NSObject, ObservableObject {
     // MARK: - Gemini (inline audio)
 
     private func transcribeGemini(file: URL, config: CompanionConfig) async throws -> String {
-        let key = sttKey(config) ?? keychainKey("llm.gemini") ?? keychainKey("llm.\(config.provider.rawValue)") ?? ""
+        let key = sttKey(config) ?? config.key(for: .gemini)
         guard !key.isEmpty else { throw STTError.missingKey("Gemini") }
         let model = config.sttModel.isEmpty ? STTProvider.gemini.defaultModel : config.sttModel
         let data = try Data(contentsOf: file)
 
-        var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(key)")!)
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            throw STTError.badResponse("Invalid Gemini model \(model)")
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
 
         let body: [String: Any] = [
             "contents": [[
@@ -211,7 +215,7 @@ final class SpeechInput: NSObject, ObservableObject {
 
     private func transcribeOpenAI(file: URL, config: CompanionConfig) async throws -> String {
         let provider = config.sttProvider == .custom ? LLMProvider.custom : .openai
-        let key = sttKey(config) ?? keychainKey("llm.\(provider.rawValue)") ?? ""
+        let key = sttKey(config) ?? config.key(for: provider)
         guard !key.isEmpty else { throw STTError.missingKey(provider == .custom ? "custom endpoint" : "OpenAI") }
 
         let defaultBase = provider == .custom
@@ -220,7 +224,10 @@ final class SpeechInput: NSObject, ObservableObject {
         let base = defaultBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let model = config.sttModel.isEmpty ? (provider == .custom ? "whisper-1" : STTProvider.openai.defaultModel) : config.sttModel
 
-        var request = URLRequest(url: URL(string: "\(base)/audio/transcriptions")!)
+        guard let url = URL(string: "\(base)/audio/transcriptions") else {
+            throw STTError.badResponse("Invalid transcription endpoint \(base)")
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let boundary = "chromie-\(UUID().uuidString)"

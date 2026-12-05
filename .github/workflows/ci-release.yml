@@ -9,12 +9,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build, Sign & Package (macOS)
     runs-on: macos-15
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v4
@@ -81,6 +83,7 @@ jobs:
           if [[ "${{ steps.meta.outputs.signed }}" == "true" ]]; then
             CODESIGN_IDENTITY="Developer ID Application" \
             NOTARY_PROFILE="Chromie-Notary" \
+            ENTITLEMENTS="$PWD/app/Chromie.entitlements" \
             ./scripts/package-release.sh "$VERSION"
             codesign -dv --verbose=4 build/Chromie.app 2>&1 | grep -F "TeamIdentifier=$DEVELOPER_TEAM_ID"
             codesign -dv --verbose=4 build/Chromie.app 2>&1 | grep -F "Authority=Developer ID Application"
@@ -99,16 +102,36 @@ jobs:
             build/release-${{ steps.meta.outputs.version }}/*.sha256
             build/release-${{ steps.meta.outputs.version }}/*.zip
 
+      - name: Require signing for tags
+        if: startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.signed != 'true'
+        run: |
+          echo "::error::Tag releases must be signed and notarized; signing secrets are missing."
+          exit 1
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chromie-*
+          merge-multiple: true
+          path: dist
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          gh release create "v$VERSION" \
-            "build/release-$VERSION/Chromie-$VERSION-macOS.dmg" \
-            "build/release-$VERSION/Chromie-$VERSION-macOS.dmg.sha256" \
-            "build/release-$VERSION/Chromie-addon-$VERSION.zip" \
-            --title "Chromie v$VERSION" \
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "v$version" \
+            dist/Chromie-$version-macOS.dmg \
+            dist/Chromie-$version-macOS.dmg.sha256 \
+            dist/Chromie-addon-$version.zip \
+            --title "Chromie v$version" \
             --generate-notes

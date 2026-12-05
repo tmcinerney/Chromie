@@ -207,9 +207,9 @@ final class OpenAICompatTTSEngine: TTSEngine {
         if !keyRaw.isEmpty {
             effectiveKey = keyRaw
         } else if isCustom {
-            effectiveKey = config.profiles[LLMProvider.custom.rawValue]?.apiKey ?? config.apiKey
+            effectiveKey = config.key(for: .custom)
         } else {
-            effectiveKey = config.profiles[LLMProvider.openai.rawValue]?.apiKey ?? config.apiKey
+            effectiveKey = config.key(for: .openai)
         }
 
         let url = try LLMClient.openAIEndpoint(baseURL: effectiveBase, suffix: "/audio/speech")
@@ -255,7 +255,7 @@ final class GeminiTTSEngine: TTSEngine {
         let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveKey = !keyRaw.isEmpty
             ? keyRaw
-            : (config.profiles[LLMProvider.gemini.rawValue]?.apiKey ?? config.apiKey)
+            : config.key(for: .gemini)
         guard !effectiveKey.isEmpty else {
             throw LLMError.missingAPIKey("Gemini TTS")
         }
@@ -267,9 +267,9 @@ final class GeminiTTSEngine: TTSEngine {
             ? TTSProvider.gemini.defaultVoice
             : config.ttsVoice.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(effectiveKey)"
+        let endpoint = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"
         guard let url = URL(string: endpoint) else {
-            throw LLMError.invalidURL(endpoint)
+            throw LLMError.invalidURL("Gemini TTS endpoint")
         }
 
         let persona = config.companionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -297,7 +297,7 @@ final class GeminiTTSEngine: TTSEngine {
             ]
         ]
 
-        let req = try LLMClient.makeRequest(url: url, headers: [:], body: body)
+        let req = try LLMClient.makeRequest(url: url, headers: ["x-goog-api-key": effectiveKey], body: body)
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -473,10 +473,10 @@ final class RealtimeTTSEngine: TTSEngine {
         let baseRaw = config.ttsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveBase = !baseRaw.isEmpty ? baseRaw : config.customBaseURL
         let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let geminiKey = Keychain.string(for: "llm.gemini") ?? config.profiles[LLMProvider.gemini.rawValue]?.apiKey ?? ""
+        let geminiKey = config.key(for: .gemini)
         let effectiveKey = directGemini
             ? (!keyRaw.isEmpty ? keyRaw : geminiKey)
-            : (!keyRaw.isEmpty ? keyRaw : (config.profiles[LLMProvider.custom.rawValue]?.apiKey ?? config.apiKey))
+            : (!keyRaw.isEmpty ? keyRaw : config.key(for: .custom))
 
         let model = config.ttsModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? TTSProvider.realtime.defaultModel
@@ -490,8 +490,8 @@ final class RealtimeTTSEngine: TTSEngine {
         }
         let wsURL: URL
         if directGemini {
-            guard let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(effectiveKey)") else {
-                throw LLMError.invalidURL(model)
+            guard let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent") else {
+                throw LLMError.invalidURL("Gemini Live endpoint")
             }
             wsURL = url
         } else {
@@ -500,7 +500,11 @@ final class RealtimeTTSEngine: TTSEngine {
         var request = URLRequest(url: wsURL)
         request.timeoutInterval = 30
         if !effectiveKey.isEmpty {
-            request.setValue("Bearer \(effectiveKey)", forHTTPHeaderField: "Authorization")
+            if directGemini {
+                request.setValue(effectiveKey, forHTTPHeaderField: "x-goog-api-key")
+            } else {
+                request.setValue("Bearer \(effectiveKey)", forHTTPHeaderField: "Authorization")
+            }
         }
         request.setValue("realtime=v1", forHTTPHeaderField: "OpenAI-Beta")
 
@@ -755,7 +759,7 @@ enum TTSVoiceCatalog {
         let keyRaw = config.ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let geminiKey = !keyRaw.isEmpty
             ? keyRaw
-            : (config.profiles[LLMProvider.gemini.rawValue]?.apiKey ?? "")
+            : config.key(for: .gemini)
 
         if !geminiKey.isEmpty,
            let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&pageSize=200&key=\(geminiKey)") {

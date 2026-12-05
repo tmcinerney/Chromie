@@ -6,6 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-release}"
 VERSION="${2:-0.1.0}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+    echo "error: refusing unsafe version string: $VERSION" >&2
+    exit 1
+fi
 APP="$ROOT/build/Chromie.app"
 
 cd "$ROOT"

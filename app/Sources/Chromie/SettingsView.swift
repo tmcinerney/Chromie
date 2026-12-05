@@ -879,6 +879,10 @@ struct SettingsView: View {
                     Toggle("Auto-refresh character from WoW (WTF)", isOn: $state.config.autoRefreshCharacter)
                         .font(.callout)
 
+                    Toggle("Accept /ask lines from the chat log (unsafe)", isOn: $state.config.allowChatLogAsks)
+                        .font(.callout)
+                        .help("Off by default: other players can type the marker into chat. The addon uses SavedVariables and the pixel bridge instead.")
+
                     Divider().overlay(Color.white.opacity(0.08))
 
                     HStack(spacing: 8) {
