@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.32 — 2026-09-05
+
+- Realtime TTS no longer sends an instruction prefix as part of the spoken text; the reader framing lives only in the session instruction, so Gemini can't read the guidance aloud.
+- Voice input appends to the existing draft instead of replacing it, and the Ask field is multiline (1–4 lines).
+- Voice tab logs the exact text sent to the engine (`~/Library/Application Support/Chromie/tts.log`) with an "Open TTS log" button.
+
 ## 0.1.31 — 2026-09-05
 
 - Tool use no longer appears as a chat line: the `_Running …_` marker is gone, tool rounds fall back to a final no-tool answer instead of failing with "Exceeded maximum tool-call rounds", and status/error text is never spoken.
