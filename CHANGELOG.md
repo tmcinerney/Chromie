@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.20 — 2026-09-05
+
+- Permissions: all three rows share the same glyph size and Recheck/Settings buttons; Screen Recording no longer uses the app icon.
+- Addon: clicking the Chromie chat tab now marks it focused (plain text is captured instead of falling through to /say); the success line no longer echoes the question.
+- Voice: speech errors surface the recognizer message; audio level/duration shown when nothing is detected.
+
 ## 0.1.19 — 2026-09-05
 
 - Permissions UI: Microphone and Speech Recognition status/request rows; permission buttons now deep-link to the matching System Settings pane when already denied; screen-recording button opens the pane and refreshes.

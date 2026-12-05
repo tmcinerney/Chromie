@@ -196,7 +196,7 @@ local function SendAsk(rawQuestion)
     }
 
     pcall(EmitPixelPayload, payload)
-    ns.Print("Sent to Chromie: |cffffffff" .. question .. "|r")
+    ns.Print("Sent to Chromie.")
 end
 
 local PRESETS = {
@@ -264,6 +264,18 @@ local function ActiveEditFrame()
     return _G.SELECTED_CHAT_FRAME
 end
 
+local function HookChromieTab(frame)
+    local name = frame and frame.GetName and frame:GetName()
+    local tab = name and _G[name .. "Tab"]
+    if not tab then return end
+    if tab.HookScript then
+        tab:HookScript("OnMouseDown", function() chromieFocused = true end)
+    end
+    if tab.HookScript then
+        tab:HookScript("OnClick", function() chromieFocused = true end)
+    end
+end
+
 local function InstallFrameFocusHook()
     if ns.chatFocusHooked or type(ChatFrame_OnMouseDown) ~= "function" then return end
     ns.chatFocusHooked = true
@@ -297,7 +309,8 @@ end
 function Companion.OnLogin()
     SaveCharacterSnapshot()
     pcall(AddChatMenuEntries)
-    pcall(ns.GetChromieChatFrame, true)
+    local chromieFrame = ns.GetChromieChatFrame(true)
+    pcall(HookChromieTab, chromieFrame)
     pcall(InstallFrameFocusHook)
     pcall(InstallChatInputHook)
     if ns.chatInputHooked then

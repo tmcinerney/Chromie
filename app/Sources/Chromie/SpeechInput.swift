@@ -72,6 +72,9 @@ final class SpeechInput: NSObject, ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var latestPartial: String = ""
+    private var recognizerRef: SFSpeechRecognizer?
+    private var lastRMS: Float = 0
+    private var lastDuration: Double = 0
     private var streamingFinalPending = false
 
     static func cleanup(_ raw: String, removeFillers: Bool) -> String {
@@ -161,12 +164,20 @@ final class SpeechInput: NSObject, ObservableObject {
             return
         }
         do {
+            recognizerRef = recognizer
             let engine = AVAudioEngine()
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
             let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
+            var format = input.outputFormat(forBus: 0)
+            if format.sampleRate <= 0 || format.channelCount == 0 {
+                format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1) ?? format
+            }
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                status = "No usable microphone input. Pick an input in System Settings → Sound."
+                return
+            }
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 request.append(buffer)
             }
@@ -188,8 +199,13 @@ final class SpeechInput: NSObject, ObservableObject {
                             self.finishStreaming(emit: true, config: config)
                         }
                     }
-                    if error != nil, !self.latestPartial.isEmpty {
-                        self.finishStreaming(emit: true, config: config)
+                    if let error {
+                        if self.latestPartial.isEmpty {
+                            self.status = "Speech error: \(error.localizedDescription)"
+                            self.stopAppleStreaming(emit: false, config: config)
+                        } else {
+                            self.finishStreaming(emit: true, config: config)
+                        }
                     }
                 }
             }
@@ -221,7 +237,7 @@ final class SpeechInput: NSObject, ObservableObject {
         recognitionTask = nil
         latestPartial = ""
         if text.isEmpty {
-            status = "No speech detected."
+            status = String(format: "No speech detected (level %.4f, %.2fs).", lastRMS, lastDuration)
         } else {
             status = nil
             onTranscript?(text)

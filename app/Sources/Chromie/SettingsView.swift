@@ -1038,19 +1038,14 @@ struct SettingsView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Image(nsImage: Bundle.main.image(forResource: "AppIcon") ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
-                            .resizable()
+                        Image(systemName: "rectangle.dashed.badge.record")
+                            .font(.system(size: 16))
+                            .foregroundColor(.secondary)
                             .frame(width: 28, height: 28)
-                            .cornerRadius(6)
-                            .onDrag {
-                                NSItemProvider(object: Bundle.main.bundleURL as NSURL)
-                            }
-                            .help("Drag this icon into System Settings → Screen Recording")
-
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Screen Recording")
                                 .font(.callout)
-                            Text(state.hasScreenPermission ? "Granted (for Snap & PixelBridge)" : "Drag icon or click Allow")
+                            Text(state.hasScreenPermission ? "Granted (for Snap & PixelBridge)" : "Not granted — add Chromie in Settings")
                                 .font(.caption2)
                                 .foregroundColor(state.hasScreenPermission ? .green : .orange)
                             Text("PixelBridge: \(state.pixelBridgeStatus)")
@@ -1068,7 +1063,8 @@ struct SettingsView: View {
                             state.refreshPermissions()
                         }
                         .buttonStyle(ChromeSecondaryButtonStyle())
-                        .controlSize(.small)
+                        Button("Settings…") { openPrivacyPane("Privacy_ScreenCapture") }
+                            .buttonStyle(ChromeSecondaryButtonStyle())
                     }
                 }
                     }
