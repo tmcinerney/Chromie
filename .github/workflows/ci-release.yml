@@ -43,7 +43,7 @@ jobs:
           else
             echo "version=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
-          if [[ "$HAS_SIGNING" == "true" && "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+          if [[ "$HAS_SIGNING" == "true" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
