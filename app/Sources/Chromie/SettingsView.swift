@@ -95,6 +95,10 @@ struct SettingsView: View {
                         state.addonNotice = "Enabled Chromie for \(client.name) characters."
                     }
                     Button("Reinstall") { state.installAddon(client) }
+                    Button("Disable for all characters") {
+                        _ = try? AddonInstaller.disableForAllCharacters(client)
+                        state.addonNotice = "Disabled Chromie for \(client.name) characters."
+                    }
                     if AddonInstaller.version(inAddon: client.addonURL) != nil {
                         Divider()
                         Button("Remove…", role: .destructive) {
@@ -687,6 +691,24 @@ struct SettingsView: View {
                                 .frame(width: Chrome.pickerWidth, alignment: .trailing)
                             }
 
+                            HStack(spacing: 6) {
+                                Image(systemName: "mic")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                Text("Microphone: \(SpeechInput.defaultInputDeviceName() ?? "system default")")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.6))
+                                Spacer()
+                                Button("Sound Settings…") {
+                                    if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                                .font(.caption2)
+                                .buttonStyle(.plain)
+                                .foregroundColor(Chrome.gold)
+                            }
+
                             Text(state.config.sttProvider.help)
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.55))
@@ -784,6 +806,19 @@ struct SettingsView: View {
                                     .buttonStyle(.plain)
                                     .foregroundColor(Chrome.gold)
 
+                            }
+
+                            if let client = state.wowClients.first {
+                                let questie = client.root.appendingPathComponent("Interface/AddOns/QuestieDB/QuestieDB_Forever.toc")
+                                HStack(spacing: 4) {
+                                    Text("QuestieDB")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                    Text(FileManager.default.fileExists(atPath: questie.path) ? "detected — model can call wow_lookup_quest/npc/item" : "not installed")
+                                        .font(.caption2)
+                                        .foregroundColor(FileManager.default.fileExists(atPath: questie.path) ? .green : .orange)
+                                    Spacer()
+                                }
                             }
 
                             if state.wowClients.isEmpty {

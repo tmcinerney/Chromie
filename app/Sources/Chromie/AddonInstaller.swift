@@ -111,6 +111,24 @@ enum AddonInstaller {
         return touched
     }
 
+    /// Sets `Chromie: disabled` for every character (game stays functional).
+    static func disableForAllCharacters(_ client: WoWClient) throws -> Int {
+        var touched = 0
+        for file in addOnsFiles(client) {
+            guard var text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let updated = lines.map { line -> String in
+                line.hasPrefix("\(addonName):") ? "\(addonName): disabled" : line
+            }.joined(separator: "\n")
+            if updated != text {
+                text = updated
+                try? text.write(to: file, atomically: true, encoding: .utf8)
+                touched += 1
+            }
+        }
+        return touched
+    }
+
     /// AddOns.txt lives at WTF/Account/<account>/<realm>/<character>/AddOns.txt.
     private static func addOnsFiles(_ client: WoWClient) -> [URL] {
         let accounts = client.wtfURL.appendingPathComponent("Account", isDirectory: true)

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import Speech
 
@@ -248,6 +249,28 @@ final class SpeechInput: NSObject, ObservableObject {
         }
     }
 
+    static func defaultInputDeviceName() -> String? {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID) == noErr,
+              deviceID != 0 else { return nil }
+
+        var name: CFString = "" as CFString
+        var nameSize = UInt32(MemoryLayout<CFString>.size)
+        var nameAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(deviceID, &nameAddress, 0, nil, &nameSize, &name) == noErr else { return nil }
+        return name as String
+    }
+
     /// Rejects very short or silent clips before they reach a model that would
     /// otherwise hallucinate a transcript from noise.
     private static func hasAudibleSpeech(_ url: URL) -> Bool {
@@ -255,14 +278,14 @@ final class SpeechInput: NSObject, ObservableObject {
         let frames = AVAudioFrameCount(file.length)
         guard frames > 0 else { return false }
         let duration = Double(frames) / file.fileFormat.sampleRate
-        guard duration >= 0.35 else { return false }
+        guard duration >= 0.2 else { return false }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
               (try? file.read(into: buffer)) != nil,
               let channel = buffer.floatChannelData?[0] else { return false }
         var sum: Float = 0
         for i in 0..<Int(buffer.frameLength) { sum += channel[i] * channel[i] }
         let rms = sqrt(sum / Float(max(1, buffer.frameLength)))
-        return rms > 0.0035
+        return rms > 0.001
     }
 
     private func transcribe(file: URL, config: CompanionConfig) async throws -> String {

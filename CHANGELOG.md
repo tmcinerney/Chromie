@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 — 2026-09-05
+
+- Add-ons: "Disable for all characters" action (writes `Chromie: disabled`) and a QuestieDB detection row showing whether the model can call wow_lookup_quest/npc/item.
+
 ## 0.1.15 — 2026-09-05
 
 - Add-ons: ellipsis actions moved to the section header (top-right); Rescan and the status column line up on the right.
