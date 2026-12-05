@@ -1044,6 +1044,17 @@ struct SettingsView: View {
                             Text(state.hasScreenPermission ? "Granted (for Snap & PixelBridge)" : "Not granted — add Chromie in Settings")
                                 .font(.caption2)
                                 .foregroundColor(state.hasScreenPermission ? .green : .orange)
+                            HStack(spacing: 5) {
+                                Image(nsImage: Bundle.main.image(forResource: "AppIcon") ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                                    .resizable()
+                                    .frame(width: 18, height: 18)
+                                    .cornerRadius(4)
+                                    .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
+                                    .help("Drag Chromie into System Settings → Screen Recording")
+                                Text("Drag this icon into the list")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.45))
+                            }
                             Text("PixelBridge: \(state.pixelBridgeStatus)")
                                 .font(.caption2)
                                 .foregroundColor(.white.opacity(0.5))

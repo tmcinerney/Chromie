@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23 — 2026-09-05
+
+- Permissions rows use one contextual action (Allow / Open Settings / Recheck) instead of a duplicate Settings button.
+
 ## 0.1.22 — 2026-09-05
 
 - Minimal HUD no longer reflows: header, session bar, and composer stay laid out and fade in/out on hover, so text stops jumping/scrolling when chrome hides.
