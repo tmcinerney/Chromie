@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/hero.svg" alt="Chromie — a lore-grounded World of Warcraft companion for macOS" width="100%">
+  <img src="docs/hero.png" alt="Chromie — a lore-grounded World of Warcraft companion for macOS" width="100%">
 </p>
 
 <p align="center">
@@ -11,6 +11,10 @@
 Chromie is a floating macOS overlay that answers World of Warcraft questions in context: your character, level, zone, coordinates, target, and active quests travel with every question. It ships with a matching in-game addon so a question typed in the **Chromie** chat tab (or with `/ask`) lands in the overlay almost instantly.
 
 Works with **World of Warcraft: Forever (1.60.1, `_forever_`)** out of the box, and with any classic/retail client once you point it at the right chat log.
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="Chromie overlay" width="380">
+</p>
 
 ## Features
 

@@ -11,7 +11,7 @@ struct InfoHelpBadge: View {
         } label: {
             Image(systemName: "questionmark.circle")
                 .font(.caption2)
-                .foregroundColor(state.activeHelpID == id ? .cyan : .secondary)
+                .foregroundColor(state.activeHelpID == id ? Chrome.gold : .secondary)
         }
         .buttonStyle(.plain)
         .help(text)
@@ -37,7 +37,7 @@ struct SettingsSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.caption.weight(.bold))
-                .foregroundColor(.cyan.opacity(0.9))
+                .foregroundColor(Chrome.gold.opacity(0.9))
                 .textCase(.uppercase)
             content()
         }
@@ -85,24 +85,25 @@ struct SettingsView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: tab.icon)
-                                .font(.caption2)
+                                .font(.system(size: Chrome.smallIconSize, weight: .medium))
+                                .frame(width: 14)
                             Text(tab.rawValue)
                                 .font(.caption.weight(active ? .semibold : .regular))
                         }
-                        .foregroundColor(active ? .cyan : .white.opacity(0.65))
+                        .foregroundColor(active ? Chrome.gold : .white.opacity(0.65))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(active ? Color.cyan.opacity(0.16) : Color.white.opacity(0.04))
-                        .cornerRadius(6)
+                        .frame(height: 24)
+                        .background(active ? Chrome.gold.opacity(0.16) : Color.white.opacity(0.04))
+                        .cornerRadius(Chrome.chipRadius)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.2))
+            .padding(.horizontal, Chrome.horizontalPadding)
+            .frame(height: Chrome.rowHeight)
+            .background(Chrome.barBackground)
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(Chrome.dividerTint)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -127,7 +128,7 @@ struct SettingsView: View {
                             } label: {
                                 CompanionAvatarView(symbol: icon, size: 22)
                                     .overlay(
-                                        Circle().stroke(state.config.companionIcon == icon ? Color.cyan : Color.clear, lineWidth: 2)
+                                        Circle().stroke(state.config.companionIcon == icon ? Chrome.gold : Color.clear, lineWidth: 2)
                                     )
                             }
                             .buttonStyle(.plain)
@@ -177,14 +178,14 @@ struct SettingsView: View {
                                 }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundColor(.cyan)
+                                .foregroundColor(Chrome.gold)
                             } else {
                                 Button("Customize") {
                                     state.config.customSystemPrompt = LLMClient.defaultBasePrompt(for: state.config)
                                 }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundColor(.cyan)
+                                .foregroundColor(Chrome.gold)
                             }
                         }
                         if state.config.customSystemPrompt.isEmpty {
@@ -445,7 +446,7 @@ struct SettingsView: View {
                                 }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundColor(.cyan)
+                                .foregroundColor(Chrome.gold)
                             }
                             TextField(state.config.ttsProvider.defaultVoice, text: $state.config.ttsVoice)
                                 .textFieldStyle(.roundedBorder)
@@ -479,7 +480,7 @@ struct SettingsView: View {
                                                     HStack {
                                                         Text(v.name)
                                                             .font(.caption.weight(.medium))
-                                                            .foregroundColor(state.config.ttsVoice == v.name ? .cyan : .white)
+                                                            .foregroundColor(state.config.ttsVoice == v.name ? Chrome.gold : .white)
                                                         if !v.description.isEmpty {
                                                             Text("— \(v.description)")
                                                                 .font(.caption2)
@@ -490,7 +491,7 @@ struct SettingsView: View {
                                                     }
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 3)
-                                                    .background(state.config.ttsVoice == v.name ? Color.cyan.opacity(0.14) : Color.clear)
+                                                    .background(state.config.ttsVoice == v.name ? Chrome.gold.opacity(0.14) : Color.clear)
                                                     .cornerRadius(4)
                                                 }
                                                 .buttonStyle(.plain)
@@ -550,7 +551,7 @@ struct SettingsView: View {
                                 }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundColor(.cyan)
+                                .foregroundColor(Chrome.gold)
                             }
                         }
                         Slider(value: $state.config.ttsPitchCents, in: -600...400, step: 25)
@@ -609,7 +610,7 @@ struct SettingsView: View {
                                 }
                                 .font(.caption2)
                                 .buttonStyle(.plain)
-                                .foregroundColor(.cyan)
+                                .foregroundColor(Chrome.gold)
                             }
                         }
                         Slider(value: $state.config.fontScale, in: 0.85...1.45, step: 0.05)

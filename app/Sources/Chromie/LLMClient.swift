@@ -194,10 +194,15 @@ struct CompanionConfig {
     var ttsAccent: TTSAccent
 
     var apiKey: String {
-        get { profiles[provider.rawValue]?.apiKey ?? "" }
+        get {
+            let stored = profiles[provider.rawValue]?.apiKey ?? ""
+            if !stored.isEmpty { return stored } // legacy value, migrated on save
+            return Keychain.string(for: "llm.\(provider.rawValue)") ?? ""
+        }
         set {
+            Keychain.set(newValue, for: "llm.\(provider.rawValue)")
             var p = profiles[provider.rawValue] ?? ProviderProfile()
-            p.apiKey = newValue
+            p.apiKey = ""
             profiles[provider.rawValue] = p
         }
     }
@@ -300,6 +305,11 @@ struct CompanionConfig {
 
         let ttsAcc = TTSAccent(rawValue: d.string(forKey: "ttsAccent") ?? "") ?? .auto
 
+        for (key, profile) in loadedProfiles where !profile.apiKey.isEmpty {
+            Keychain.set(profile.apiKey, for: "llm.\(key)")
+            loadedProfiles[key]?.apiKey = ""
+        }
+
         return CompanionConfig(
             provider: defaultProvider,
             profiles: loadedProfiles,
@@ -321,7 +331,7 @@ struct CompanionConfig {
             ttsVoice: d.string(forKey: "ttsVoice") ?? "",
             ttsModel: d.string(forKey: "ttsModel") ?? "",
             ttsBaseURL: d.string(forKey: "ttsBaseURL") ?? "",
-            ttsAPIKey: d.string(forKey: "ttsAPIKey") ?? "",
+            ttsAPIKey: Keychain.string(for: "tts") ?? d.string(forKey: "ttsAPIKey") ?? "",
             ttsAutoSpeak: d.object(forKey: "ttsAutoSpeak") != nil ? d.bool(forKey: "ttsAutoSpeak") : false,
             ttsStyle: d.string(forKey: "ttsStyle") ?? "",
             ttsPitchCents: d.object(forKey: "ttsPitchCents") != nil ? d.double(forKey: "ttsPitchCents") : 0.0,
@@ -333,7 +343,12 @@ struct CompanionConfig {
     func save() {
         let d = UserDefaults.standard
         d.set(provider.rawValue, forKey: "provider")
-        if let data = try? JSONEncoder().encode(profiles) {
+        var sanitized = profiles
+        for (key, profile) in sanitized where !profile.apiKey.isEmpty {
+            Keychain.set(profile.apiKey, for: "llm.\(key)")
+            sanitized[key]?.apiKey = ""
+        }
+        if let data = try? JSONEncoder().encode(sanitized) {
             d.set(data, forKey: "providerProfiles")
         }
         d.set(logPath, forKey: "logPath")
@@ -354,7 +369,8 @@ struct CompanionConfig {
         d.set(ttsVoice, forKey: "ttsVoice")
         d.set(ttsModel, forKey: "ttsModel")
         d.set(ttsBaseURL, forKey: "ttsBaseURL")
-        d.set(ttsAPIKey, forKey: "ttsAPIKey")
+        Keychain.set(ttsAPIKey, for: "tts")
+        d.removeObject(forKey: "ttsAPIKey")
         d.set(ttsAutoSpeak, forKey: "ttsAutoSpeak")
         d.set(ttsStyle, forKey: "ttsStyle")
         d.set(ttsPitchCents, forKey: "ttsPitchCents")

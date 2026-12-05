@@ -33,7 +33,6 @@ final class LogWatcher {
 
     private let logURL: URL
     private let onAsk: (String) -> Void
-    private var timer: DispatchSourceTimer?
     private var offset: UInt64 = 0
     private var lastPayload = ""
     private var lastTime = Date.distantPast
@@ -51,20 +50,15 @@ final class LogWatcher {
            let size = attrs[.size] as? UInt64 {
             offset = size
         }
-
-        let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        source.schedule(deadline: .now(), repeating: .milliseconds(250))
-        source.setEventHandler { [weak self] in
-            self?.poll()
-        }
-        source.resume()
-        timer = source
+        pollNow()
     }
 
-    func stop() {
-        timer?.cancel()
-        timer = nil
+    /// Driven by the directory watcher; cheap no-op when nothing was appended.
+    func pollNow() {
+        poll()
     }
+
+    func stop() {}
 
     private func poll() {
         guard FileManager.default.fileExists(atPath: logURL.path),

@@ -1,0 +1,698 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+
+struct CharacterAvatarView: View {
+    let profile: CharacterProfile
+    var size: CGFloat = 26
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Circle()
+                .fill(profile.classColor.opacity(0.22))
+                .frame(width: size, height: size)
+                .overlay(
+                    Image(systemName: profile.classSymbol)
+                        .font(.system(size: size * 0.48, weight: .semibold))
+                        .foregroundColor(profile.classColor)
+                )
+                .overlay(
+                    Circle().stroke(profile.faction.isEmpty ? profile.classColor : profile.factionColor, lineWidth: 1.75)
+                )
+
+            if profile.level > 0 {
+                Text("\(profile.level)")
+                    .font(.system(size: max(8, size * 0.32), weight: .bold))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 3)
+                    .background(Color(red: 1.0, green: 0.82, blue: 0.25))
+                    .clipShape(Capsule())
+                    .offset(x: 3, y: 2)
+            }
+        }
+    }
+}
+
+struct CompanionAvatarView: View {
+    var symbol: String = "hourglass.circle.fill"
+    var size: CGFloat = 26
+
+    var body: some View {
+        Circle()
+            .fill(
+                LinearGradient(
+                    colors: [Chrome.gold.opacity(0.35), Color.purple.opacity(0.35)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .frame(width: size, height: size)
+            .overlay(
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.56))
+                    .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.35))
+            )
+            .overlay(
+                Circle().stroke(Color(red: 1.0, green: 0.84, blue: 0.35).opacity(0.8), lineWidth: 1.5)
+            )
+    }
+}
+
+struct OverlayView: View {
+    @ObservedObject var state: CompanionState
+
+    private var showChrome: Bool {
+        !state.config.minimalInGame
+            || state.showSettings
+            || !state.isWoWActive
+            || state.isHoveringOverlay
+            || !state.draftQuestion.isEmpty
+            || state.pendingImageBase64 != nil
+            || state.entries.isEmpty
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showChrome {
+                HStack(spacing: Chrome.itemSpacing) {
+                HStack(spacing: 6) {
+                    CharacterAvatarView(profile: state.character, size: 24)
+                    Menu {
+                        if !state.availableCharacters.isEmpty {
+                            ForEach(state.availableCharacters, id: \.name) { char in
+                                Button(char.name) {
+                                    state.selectCharacter(char)
+                                }
+                            }
+                            Divider()
+                        }
+                        Button("Refresh from WoW (WTF)") {
+                            state.refreshCharacterFromWTF()
+                        }
+                        Button("Reset to Adventurer") {
+                            state.resetCharacter()
+                        }
+                    } label: {
+                        Text(state.character.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(state.character.classColor)
+                            .lineLimit(1)
+                        if !state.character.zone.isEmpty {
+                            Text("• \(state.character.zone)")
+                                .font(.caption2)
+                                .foregroundColor(.white.opacity(0.6))
+                                .lineLimit(1)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                .help("Character context comes from WoW SavedVariables. \"Adventurer\" means none found yet — log in with the Chromie addon enabled to sync.")
+                .background(WindowDragArea())
+
+                Button {
+                    state.toggleWatching()
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(!state.isWatching ? Color.orange : (state.isWoWRunning ? Color.green : Color.gray))
+                            .frame(width: 7, height: 7)
+                        Text(!state.isWatching ? "Paused" : (state.isWoWRunning ? "WoW Live" : "WoW Offline"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.1))
+                    .cornerRadius(10)
+                }
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .help(!state.isWatching ? "Resume log watcher" : (state.isWoWRunning ? "WoW running — watching chat log (click to pause)" : "WoW not running — watcher armed (click to pause)"))
+
+                WindowDragArea()
+                    .frame(minWidth: 8, maxHeight: 22)
+
+                ChromeIconButton(
+                    systemName: state.isClickThrough ? "lock.fill" : "lock.open",
+                    tint: state.isClickThrough ? .orange : .secondary,
+                    helpText: state.isClickThrough ? "Click-through ON (⌘⇧L or menu bar to unlock)" : "Enable click-through mode (⌘⇧L)"
+                ) {
+                    state.toggleClickThrough()
+                }
+
+                ChromeIconButton(
+                    systemName: state.showSettings ? "bubble.left.and.bubble.right" : "gearshape",
+                    tint: state.showSettings ? Chrome.gold : .secondary,
+                    helpText: state.showSettings ? "Back to chat (⌘,)" : "Settings (⌘,)"
+                ) {
+                    state.showSettings.toggle()
+                }
+
+                Spacer().frame(width: 6)
+
+                ChromeIconButton(
+                    systemName: state.isCollapsed ? "chevron.up" : "minus",
+                    helpText: state.isCollapsed ? "Expand overlay" : "Collapse to title bar"
+                ) {
+                    state.toggleCollapsed()
+                }
+
+                ChromeIconButton(
+                    systemName: "xmark.circle.fill",
+                    helpText: "Hide overlay"
+                ) {
+                    state.setOverlayVisible(false)
+                }
+                }
+                .frame(height: Chrome.headerHeight)
+                .padding(.horizontal, Chrome.horizontalPadding)
+                .background(Color.black.opacity(0.35))
+
+                Divider().overlay(Color.white.opacity(0.12))
+            }
+
+            if !state.isCollapsed {
+                if state.showSettings {
+                    SettingsView(state: state)
+                } else {
+                    chatContent
+                }
+            }
+        }
+        .background(
+            ZStack {
+                Color.black.opacity(showChrome ? 0.55 : 0.28)
+                if showChrome {
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+            }
+        )
+        .opacity((!state.config.opacityOnlyInWoW || state.isWoWActive) && !state.isHoveringOverlay ? state.config.opacity : 1.0)
+        .environment(\.colorScheme, .dark)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(showChrome ? 0.15 : 0.05), lineWidth: 1)
+        )
+        .overlay(alignment: .bottomTrailing) {
+            if showChrome {
+                ZStack {
+                    Image(systemName: "line.diagonal")
+                        .font(.system(size: 7, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.28))
+                        .rotationEffect(.degrees(90))
+                    WindowResizeGrip()
+                }
+                .frame(width: 14, height: 14)
+                .padding(3)
+                .help("Drag to resize")
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.16)) {
+                state.isHoveringOverlay = hovering
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chatContent: some View {
+        if showChrome {
+            HStack(spacing: 8) {
+            if state.isRenamingChat {
+                TextField("Chat title...", text: $state.renameDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+                    .frame(maxWidth: 190)
+                    .onSubmit { state.commitRenameActiveSession() }
+
+                Button {
+                    state.commitRenameActiveSession()
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundColor(.green)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    state.isRenamingChat = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Menu {
+                    ForEach(state.sessions) { session in
+                        Button {
+                            state.selectSession(session.id)
+                        } label: {
+                            HStack {
+                                Text(session.title)
+                                if session.id == state.activeSessionID {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Rename Chat...") {
+                        state.beginRenameActiveSession()
+                    }
+                    if state.sessions.count > 1 {
+                        Button("Delete Current Chat", role: .destructive) {
+                            state.deleteActiveSession()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: Chrome.smallIconSize + 2, weight: .medium))
+                        Text(state.activeSession.title)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .frame(width: 10)
+                    }
+                    .foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.08))
+                    .cornerRadius(6)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    state.newChat()
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: Chrome.iconFontSize, weight: .medium))
+                        .foregroundColor(Chrome.gold)
+                        .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New chat session")
+            }
+
+            Spacer()
+
+            if !state.entries.isEmpty {
+                Text("~\(state.estimatedTokens) tok")
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.5))
+            }
+            if state.entries.count > 2 {
+                Button {
+                    state.compactMemory()
+                } label: {
+                    Text(state.isCompacting ? "Compacting..." : "Compact")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(Chrome.gold)
+                }
+                .buttonStyle(.plain)
+                .disabled(state.isCompacting)
+            }
+            if !state.entries.isEmpty {
+                Button {
+                    state.clearHistory()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .frame(width: Chrome.iconFrame, height: Chrome.iconFrame)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Clear chat history & memory")
+            }
+        }
+        .frame(height: Chrome.rowHeight)
+        .padding(.horizontal, Chrome.horizontalPadding)
+        .background(Chrome.barBackground)
+
+        Divider().overlay(Chrome.dividerTint)
+        }
+
+        if state.entries.isEmpty {
+            VStack(spacing: 8) {
+                Spacer()
+                CompanionAvatarView(symbol: state.config.companionIcon, size: 42)
+                Text("Ask \(state.config.companionName.isEmpty ? "Chromie" : state.config.companionName) anything")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.white.opacity(0.9))
+                Text("Type in the Chromie WoW tab, use /ask, or snap a screenshot below")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.5))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if !state.activeSession.summary.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Button {
+                                    state.showMemorySummary.toggle()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "brain.head.profile")
+                                            .font(.caption2)
+                                            .foregroundColor(Chrome.gold)
+                                        Text("Memory Summary")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(Chrome.gold)
+                                        Spacer()
+                                        Image(systemName: state.showMemorySummary ? "chevron.up" : "chevron.down")
+                                            .font(.caption2)
+                                            .foregroundColor(.white.opacity(0.5))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                if state.showMemorySummary {
+                                    Text(state.activeSession.summary)
+                                        .font(.caption2)
+                                        .foregroundColor(.white.opacity(0.75))
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(8)
+                            .background(Chrome.gold.opacity(0.08))
+                            .cornerRadius(8)
+                        }
+                        ForEach(state.entries) { entry in
+                            VStack(alignment: .leading, spacing: 8) {
+                                // Player message
+                                HStack(alignment: .top, spacing: 8) {
+                                    CharacterAvatarView(profile: state.character, size: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(state.character.name)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(state.character.classColor)
+                                            if !state.character.summaryLabel.isEmpty {
+                                                Text(state.character.summaryLabel)
+                                                    .font(.caption2)
+                                                    .foregroundColor(state.character.factionColor.opacity(0.85))
+                                            }
+                                            if entry.hasScreenshot {
+                                                Label("Snap", systemImage: "camera.fill")
+                                                    .font(.caption2)
+                                                    .foregroundColor(Chrome.gold)
+                                            }
+                                        }
+                                        Text(entry.question)
+                                            .font(.system(size: 13 * state.config.fontScale))
+                                            .foregroundColor(.white)
+                                    }
+                                }
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.white.opacity(0.05))
+                                .cornerRadius(8)
+
+                                // Companion response
+                                HStack(alignment: .top, spacing: 8) {
+                                    CompanionAvatarView(symbol: state.config.companionIcon, size: 24)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            Text(state.config.companionName.isEmpty ? "Chromie" : state.config.companionName)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.35))
+                                            Spacer()
+                                            if !entry.isLoading && !entry.answer.isEmpty && !entry.answer.hasPrefix("_Running ") {
+                                                Button {
+                                                    state.toggleSpeak(entry: entry)
+                                                } label: {
+                                                    Image(systemName: state.speakingEntryID == entry.id ? "stop.circle.fill" : "speaker.wave.2")
+                                                        .font(.caption2)
+                                                        .foregroundColor(state.speakingEntryID == entry.id ? .orange : .white.opacity(0.45))
+                                                }
+                                                .buttonStyle(.plain)
+                                                .help(state.speakingEntryID == entry.id ? "Stop speaking" : "Read aloud")
+                                            }
+                                        }
+                                        if entry.isLoading {
+                                            HStack(spacing: 6) {
+                                                ProgressView().scaleEffect(0.6)
+                                                Text("Thinking...")
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        } else {
+                                            MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale)
+                                                .environment(\.openURL, OpenURLAction { url in
+                                                    guard url.scheme == "chromie-way" else { return .systemAction }
+                                                    let pair = url.absoluteString.replacingOccurrences(of: "chromie-way:", with: "")
+                                                    let parts = pair.split(separator: ",")
+                                                    guard parts.count == 2 else { return .systemAction }
+                                                    state.copyWay(
+                                                        x: parts[0].trimmingCharacters(in: .whitespaces),
+                                                        y: parts[1].trimmingCharacters(in: .whitespaces)
+                                                    )
+                                                    return .handled
+                                                })
+
+                                            if let copied = state.copiedWayLabel {
+                                                Label("Copied \(copied)", systemImage: "mappin.and.ellipse")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.green)
+                                            }
+
+                                            if !entry.provider.isEmpty {
+                                                Text(entry.provider)
+                                                    .font(.caption2)
+                                                    .foregroundColor(.white.opacity(0.5))
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Chrome.gold.opacity(0.06))
+                                .cornerRadius(8)
+                            }
+                            .id(entry.id)
+                        }
+                    }
+                    .background(SlimScrollbars())
+                    .padding(10)
+                    .padding(.bottom, (state.entries.count > 1 && showChrome) ? 26 : 0)
+                }
+                .onAppear {
+                    state.focusedEntryIndex = state.entries.count - 1
+                    if let last = state.entries.last {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: state.activeSessionID) {
+                    state.focusedEntryIndex = state.entries.count - 1
+                    if let last = state.entries.last {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: state.entries.count) {
+                    state.focusedEntryIndex = state.entries.count - 1
+                    if let last = state.entries.last {
+                        withAnimation {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: state.entries.last?.answer) {
+                    if let last = state.entries.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if state.entries.count > 1 && showChrome {
+                        TurnJumperPill(
+                            entries: state.entries,
+                            focusedIndex: $state.focusedEntryIndex,
+                            proxy: proxy
+                        )
+                    }
+                }
+            }
+        }
+
+        if showChrome {
+            Divider().overlay(Color.white.opacity(0.12))
+
+        if state.draftQuestion.hasPrefix("/") && !state.draftQuestion.contains(" ") {
+            let query = state.draftQuestion.lowercased()
+            let matches = SlashCommandItem.all.filter { $0.cmd.hasPrefix(query) }
+            if !matches.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(matches) { item in
+                        Button {
+                            if item.cmd == "/rename" || item.cmd == "/style" {
+                                state.draftQuestion = item.cmd + " "
+                            } else {
+                                state.draftQuestion = item.cmd
+                                state.sendDraft()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(item.usage)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(Chrome.gold)
+                                Spacer()
+                                Text(item.description)
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.65))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.45))
+                Divider().overlay(Color.white.opacity(0.12))
+            }
+        }
+
+        if let img = state.pendingImage {
+            HStack(spacing: 8) {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 48, height: 32)
+                    .clipped()
+                    .cornerRadius(4)
+                Text("Screenshot attached")
+                    .font(.caption)
+                    .foregroundColor(Chrome.gold)
+                Spacer()
+                Button {
+                    state.clearPendingImage()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.3))
+        }
+
+        HStack(spacing: 6) {
+            Button {
+                state.snapScreenshot()
+            } label: {
+                Image(systemName: "camera.fill")
+                    .foregroundColor(Chrome.gold)
+            }
+            .buttonStyle(.plain)
+            .help("Snap WoW window (or region)")
+
+            TextField(
+                "",
+                text: $state.draftQuestion,
+                prompt: Text("Ask directly...").foregroundColor(.white.opacity(0.55))
+            )
+            .textFieldStyle(.plain)
+            .font(.callout)
+            .foregroundColor(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.38))
+            .cornerRadius(6)
+            .onSubmit { state.sendDraft() }
+
+            Button("Ask") {
+                state.sendDraft()
+            }
+            .buttonStyle(GoldProminentButtonStyle())
+            .disabled(state.draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .controlSize(.small)
+            .disabled(
+                state.draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && state.pendingImageBase64 == nil
+            )
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 20)
+        .padding(.vertical, 8)
+        .background(Color.black.opacity(0.25))
+        }
+    }
+
+    private func markdownText(_ raw: String) -> AttributedString {
+        MarkdownBlocksView.inlineAttributed(raw)
+    }
+}
+
+private struct TurnJumperPill: View {
+    let entries: [QAEntry]
+    @Binding var focusedIndex: Int
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        let count = entries.count
+        let current = min(max(0, focusedIndex < 0 ? count - 1 : focusedIndex), count - 1)
+        HStack(spacing: 4) {
+            Button {
+                let next = max(0, current - 1)
+                focusedIndex = next
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(entries[next].id, anchor: .top)
+                }
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.caption2.weight(.semibold))
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .disabled(current == 0)
+            .opacity(current == 0 ? 0.35 : 0.9)
+            .help("Jump to previous turn")
+
+            Text("\(current + 1)/\(count)")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundColor(.white.opacity(0.65))
+
+            Button {
+                let next = min(count - 1, current + 1)
+                focusedIndex = next
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(entries[next].id, anchor: next == count - 1 ? .bottom : .top)
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .disabled(current >= count - 1)
+            .opacity(current >= count - 1 ? 0.35 : 0.9)
+            .help("Jump to next turn")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.45))
+        .cornerRadius(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.14), lineWidth: 1))
+        .padding(8)
+    }
+}
+

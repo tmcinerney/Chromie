@@ -144,6 +144,13 @@ struct PersistedMemory: Codable {
 }
 
 enum MemoryStore {
+    static func wtfAccountRoot(logPath: String) -> URL? {
+        let logURL = URL(fileURLWithPath: logPath)
+        let root = logURL.deletingLastPathComponent().deletingLastPathComponent()
+        let accountRoot = root.appendingPathComponent("WTF/Account", isDirectory: true)
+        return FileManager.default.fileExists(atPath: accountRoot.path) ? accountRoot : nil
+    }
+
     static func detectChatLogPath() -> String? {
         let base = URL(fileURLWithPath: "/Applications/World of Warcraft")
         for flavor in ["_forever_", "_classic_era_", "_classic_", "_retail_", "_anniversary_"] {

@@ -111,7 +111,7 @@ struct MarkdownBlocksView: View {
                             if !alt.isEmpty {
                                 Link(alt, destination: url)
                                     .font(.caption)
-                                    .foregroundColor(.cyan)
+                                    .foregroundColor(Chrome.arcane)
                             }
                         @unknown default:
                             EmptyView()
