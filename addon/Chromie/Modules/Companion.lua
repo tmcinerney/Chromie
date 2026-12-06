@@ -139,7 +139,7 @@ local function EmitPixelPayload(payload)
         pixelHideTimer:Cancel()
     end
     if C_Timer and C_Timer.NewTimer then
-        pixelHideTimer = C_Timer.NewTimer(1.2, function()
+        pixelHideTimer = C_Timer.NewTimer(0.85, function()
             if pixelFrame then pixelFrame:Hide() end
         end)
     end
@@ -170,7 +170,7 @@ local function SendAsk(rawQuestion)
     local targetInfo = ""
     if UnitExists and UnitExists("target") then
         local tName = UnitName("target") or ""
-        if tName ~= "" then
+        if not (issecretvalue and issecretvalue(tName)) and type(tName) == "string" and tName ~= "" then
             local tLvl = UnitLevel("target") or 0
             local tClass = UnitClassification and UnitClassification("target") or ""
             local tTag = (tClass == "elite" or tClass == "rare" or tClass == "rareelite" or tClass == "worldboss") and (" " .. tClass) or ""
@@ -200,8 +200,8 @@ local function SendAsk(rawQuestion)
 end
 
 local PRESETS = {
-    { cmd = "/next", key = "CHROMIENEXT", question = "Based on my level, zone, and active quests, where should I quest or grind next?" },
-    { cmd = "/dun",  key = "CHROMIEDUN",  question = "What dungeons fit my level right now, and where do I pick up their quests?" },
+    { cmd = "/next", key = "CHROMIENEXT" },
+    { cmd = "/dun",  key = "CHROMIEDUN" },
 }
 
 local function SafeSendAsk(msg)
@@ -216,25 +216,86 @@ SlashCmdList["CHROMIEASK"] = SafeSendAsk
 
 for _, preset in ipairs(PRESETS) do
     _G["SLASH_" .. preset.key .. "1"] = preset.cmd
-    SlashCmdList[preset.key] = function()
-        SafeSendAsk(preset.question)
+    SlashCmdList[preset.key] = function(msg)
+        local suffix = (msg and msg ~= "") and (" " .. msg) or ""
+        SafeSendAsk(preset.cmd .. suffix)
+    end
+end
+local lastSyncSignature = ""
+local function EmitSyncSnapshot(pendingAppendOut)
+    local name = UnitName("player") or "Player"
+    local level = UnitLevel("player") or 0
+    local zone = GetRealZoneText() or GetZoneText() or "Unknown"
+    local x, y = ns.GetPlayerCoords()
+    local coords = (x and y) and string.format("%.1f,%.1f", x, y) or "?"
+    local header = string.format("[ChromieSync] %s :: L%d :: %s @ %s", name, level, zone, coords)
+    header = string.gsub(header, "|", "/")
+
+    local fullQuests = GetActiveQuestsSummary and GetActiveQuestsSummary(420) or ""
+    fullQuests = string.gsub(fullQuests, "|", "/")
+    local signature = string.format("%s|%d|%s|%s", name, level, zone, fullQuests)
+    if signature == lastSyncSignature then
+        return
+    end
+    lastSyncSignature = signature
+
+    local maxChunk1 = 250 - #header - 11
+    local chunk1 = ""
+    local chunk2 = ""
+    if maxChunk1 > 12 and fullQuests ~= "" then
+        if #fullQuests <= maxChunk1 then
+            chunk1 = fullQuests
+        else
+            chunk1 = string.sub(fullQuests, 1, maxChunk1)
+            chunk2 = string.sub(fullQuests, maxChunk1 + 1, maxChunk1 + 230)
+        end
+    end
+    local payload = header .. (chunk1 ~= "" and (" :: Quests: " .. chunk1) or "")
+    if #payload > 250 then
+        payload = string.sub(payload, 1, 250)
+    end
+    EmitPixelPayload(payload)
+    if pendingAppendOut and chunk2 ~= "" then
+        pendingAppendOut[1] = "[ChromieSync+] " .. chunk2
     end
 end
 
 function Companion.OnLoad()
     local f = CreateFrame("Frame")
+    local syncDueAt = nil
+    local appendDueAt = nil
+    local pendingAppend = {}
     f:RegisterEvent("PLAYER_ENTERING_WORLD")
     f:RegisterEvent("PLAYER_LEVEL_UP")
     f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
-    f:RegisterEvent("ZONE_CHANGED")
-    f:RegisterEvent("ZONE_CHANGED_INDOORS")
     f:RegisterEvent("QUEST_LOG_UPDATE")
+    pcall(f.RegisterEvent, f, "QUEST_ACCEPTED")
+    pcall(f.RegisterEvent, f, "QUEST_REMOVED")
     f:SetScript("OnEvent", function()
         SaveCharacterSnapshot()
+        appendDueAt = nil
+        pendingAppend[1] = nil
+        syncDueAt = (GetTime and GetTime() or 0) + 2.5
+    end)
+    f:SetScript("OnUpdate", function()
+        local now = GetTime and GetTime() or 0
+        if syncDueAt and now >= syncDueAt then
+            syncDueAt = nil
+            pendingAppend[1] = nil
+            pcall(EmitSyncSnapshot, pendingAppend)
+            if pendingAppend[1] then
+                appendDueAt = now + 1.35
+            end
+        elseif appendDueAt and now >= appendDueAt then
+            appendDueAt = nil
+            local extra = pendingAppend[1]
+            pendingAppend[1] = nil
+            if extra then
+                pcall(EmitPixelPayload, extra)
+            end
+        end
     end)
 end
-
-local chatMenuAdded = false
 local function AddChatMenuEntries()
     if chatMenuAdded then return end
     if not (ChatMenu and UIMenu_AddButton) then return end
@@ -246,81 +307,142 @@ local function AddChatMenuEntries()
         end
     end)
     UIMenu_AddButton(ChatMenu, "Chromie: Next Quest", "/next", function()
-        SafeSendAsk(PRESETS[1].question)
+        SafeSendAsk("/next")
     end)
     UIMenu_AddButton(ChatMenu, "Chromie: Dungeons", "/dun", function()
-        SafeSendAsk(PRESETS[2].question)
+        SafeSendAsk("/dun")
     end)
 end
 
 -- Type plain text in the Chromie tab instead of /ask. Slash commands pass through.
-local chromieFocused = false
+local function IsSecret(val)
+    return val ~= nil and type(issecretvalue) == "function" and issecretvalue(val)
+end
 
 local function IsChromieChatSelected(editBox)
     local chromie = ns.GetChromieChatFrame(false)
     if not chromie or chromie == DEFAULT_CHAT_FRAME then return false end
-    if FCF_GetCurrentChatFrame and FCF_GetCurrentChatFrame() == chromie then return true end
-    if GENERAL_CHAT_DOCK and GENERAL_CHAT_DOCK.selected == chromie then return true end
-    if _G.SELECTED_DOCK_FRAME == chromie or _G.SELECTED_CHAT_FRAME == chromie then return true end
-    if editBox and editBox.chatFrame == chromie and chromie:IsVisible() then return true end
-    return chromie:IsVisible() and chromieFocused
-end
+    if not editBox or not editBox.chatFrame then return false end
 
-local function HookChromieTab(frame)
-    local name = frame and frame.GetName and frame:GetName()
-    local tab = name and _G[name .. "Tab"]
-    if not tab then return end
-    if tab.HookScript then
-        tab:HookScript("OnMouseDown", function() chromieFocused = true end)
-        tab:HookScript("OnClick", function() chromieFocused = true end)
+    -- In "im" chatStyle (default in 1.60.1), each ChatFrame owns its own EditBox.
+    if editBox.chatFrame == chromie then
+        return true
     end
+
+    -- In "classic" chatStyle, all tabs share DEFAULT_CHAT_FRAME.editBox (ChatFrame1EditBox).
+    local style = GetCVar and GetCVar("chatStyle")
+    if style == "classic" and editBox.chatFrame == DEFAULT_CHAT_FRAME then
+        if chromie.isDocked then
+            if FCFDock_GetSelectedWindow and GENERAL_CHAT_DOCK then
+                return FCFDock_GetSelectedWindow(GENERAL_CHAT_DOCK) == chromie
+            end
+            return (GENERAL_CHAT_DOCK and GENERAL_CHAT_DOCK.selected == chromie)
+                or _G.SELECTED_DOCK_FRAME == chromie
+        end
+        return chromie:IsShown() and _G.SELECTED_CHAT_FRAME == chromie
+    end
+
+    return false
 end
 
-local function InstallFrameFocusHook()
-    if ns.chatFocusHooked then return end
-    ns.chatFocusHooked = true
-    if type(ChatFrame_OnMouseDown) == "function" then
-        local origMouseDown = ChatFrame_OnMouseDown
-        ChatFrame_OnMouseDown = function(frame, ...)
-            chromieFocused = frame ~= nil and frame == ns.GetChromieChatFrame(false)
-            return origMouseDown(frame, ...)
+local function IsWoWSlashCommand(text)
+    local _, _, cmd = string.find(text, "^%s*(/%S+)")
+    if not cmd then return false end
+    local lower = string.lower(cmd)
+    if _G.hash_SlashCmdList and _G.hash_SlashCmdList[lower] then return true end
+    if _G.hash_EmoteTokenList and _G.hash_EmoteTokenList[string.sub(lower, 2)] then return true end
+    for k, _ in pairs(_G.SlashCmdList or {}) do
+        local i = 1
+        while _G["SLASH_" .. k .. i] do
+            if string.lower(_G["SLASH_" .. k .. i]) == lower then return true end
+            i = i + 1
         end
     end
-    if type(hooksecurefunc) == "function" and type(FCF_Tab_OnClick) == "function" then
-        hooksecurefunc("FCF_Tab_OnClick", function(tab)
-            local tabFrame = tab and tab.GetID and _G["ChatFrame" .. tab:GetID()]
-            local chromie = ns.GetChromieChatFrame(false)
-            chromieFocused = chromie ~= nil and tabFrame == chromie
-        end)
+    return false
+end
+
+local function TryInterceptChromieChat(editBox, fromPreSendEvent)
+    local box = editBox or _G.this or _G.ChatFrame1EditBox or _G.ChatFrameEditBox
+    if not box or not box.GetText or not box.chatFrame then return false end
+
+    local text = box:GetText()
+    if IsSecret(text) or type(text) ~= "string" or not string.find(text, "%S") then
+        return false
     end
+
+    local chatType = (box.GetAttribute and box:GetAttribute("chatType")) or box.chatType
+    if IsSecret(chatType) then return false end
+    if not IsChromieChatSelected(box) then return false end
+    if chatType and chatType ~= "SAY" then return false end
+    if string.find(text, "^%s*/") and (fromPreSendEvent or IsWoWSlashCommand(text)) then
+        return false
+    end
+
+    if box.AddHistoryLine then
+        pcall(box.AddHistoryLine, box, text)
+    end
+    box:SetText("")
+
+    if not fromPreSendEvent then
+        if ChatEdit_UpdateHeader then pcall(ChatEdit_UpdateHeader, box) end
+        if ChatEdit_DeactivateChat then
+            pcall(ChatEdit_DeactivateChat, box)
+        else
+            if box.ClearFocus then box:ClearFocus() end
+            if box.Hide and (box == _G.ChatFrameEditBox or box == _G.ChatFrame1EditBox) then box:Hide() end
+        end
+    end
+
+    SafeSendAsk(text)
+    return true
 end
 
 local function InstallChatInputHook()
-    if ns.chatInputHooked or type(ChatEdit_SendText) ~= "function" then return end
-    ns.chatInputHooked = true
-    local origSendText = ChatEdit_SendText
-    ChatEdit_SendText = function(editBox, ...)
-        local text = editBox and editBox:GetText() or ""
-        local chatType = editBox and editBox.GetAttribute and editBox:GetAttribute("chatType")
-        if IsChromieChatSelected(editBox)
-            and (not chatType or chatType == "SAY")
-            and text ~= ""
-            and not text:match("^%s*/") then
-            editBox:SetText("")
-            if ChatEdit_UpdateHeader then pcall(ChatEdit_UpdateHeader, editBox) end
-            SafeSendAsk(text)
-            return
+    if ns.chatInputHooked then return end
+
+    -- Retail 12.0+ / WoW Forever 1.60.1: ChatFrameEditBoxMixin:SendText triggers
+    -- ChatFrame.OnEditBoxPreSendText inside securecallfunction after ParseText(1)
+    -- and before GetText() / C_ChatInfo.SendChatMessage.
+    local hasPreSend = type(ChatFrameEditBoxMixin) == "table"
+        and type(ChatFrameEditBoxMixin.OnPreSendText) == "function"
+        and type(EventRegistry) == "table"
+        and type(EventRegistry.RegisterCallback) == "function"
+
+    if hasPreSend then
+        ns.chatInputHooked = true
+        EventRegistry:RegisterCallback("ChatFrame.OnEditBoxPreSendText", function(_, editBox)
+            TryInterceptChromieChat(editBox, true)
+        end, Companion)
+        return
+    end
+
+    -- Legacy fallback for older Classic Era clients
+    if type(ChatEdit_ParseText) == "function" then
+        ns.chatInputHooked = true
+        local origParse = ChatEdit_ParseText
+        ChatEdit_ParseText = function(editBox, send, ...)
+            if send == 1 and TryInterceptChromieChat(editBox, false) then
+                return
+            end
+            return origParse(editBox, send, ...)
         end
-        return origSendText(editBox, ...)
+    end
+    if type(ChatEdit_SendText) == "function" then
+        ns.chatInputHooked = true
+        local origSendText = ChatEdit_SendText
+        ChatEdit_SendText = function(editBox, ...)
+            if TryInterceptChromieChat(editBox, false) then
+                return
+            end
+            return origSendText(editBox, ...)
+        end
     end
 end
 
 function Companion.OnLogin()
     SaveCharacterSnapshot()
     pcall(AddChatMenuEntries)
-    local chromieFrame = ns.GetChromieChatFrame(true)
-    pcall(HookChromieTab, chromieFrame)
-    pcall(InstallFrameFocusHook)
+    ns.GetChromieChatFrame(true)
     pcall(InstallChatInputHook)
     if ns.chatInputHooked then
         ns.Print("Chat input ready. Type here to ask, or /ask, /next, /dun.")

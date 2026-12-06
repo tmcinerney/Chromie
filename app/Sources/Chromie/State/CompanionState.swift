@@ -11,15 +11,13 @@ struct SlashCommandItem: Identifiable {
     var id: String { cmd }
 
     static let all: [SlashCommandItem] = [
-        SlashCommandItem(cmd: "/next",    usage: "/next",             description: "Where to quest or grind next"),
-        SlashCommandItem(cmd: "/dun",     usage: "/dun",              description: "Dungeons for your level & quests"),
-        SlashCommandItem(cmd: "/new",     usage: "/new",              description: "Start a new chat session"),
-        SlashCommandItem(cmd: "/rename",  usage: "/rename <title>",   description: "Rename current chat"),
-        SlashCommandItem(cmd: "/compact", usage: "/compact",          description: "Compact conversation memory"),
-        SlashCommandItem(cmd: "/snap",    usage: "/snap",             description: "Capture WoW screenshot"),
-        SlashCommandItem(cmd: "/style",   usage: "/style <mode>",     description: "brief | normal | detailed"),
-        SlashCommandItem(cmd: "/clear",   usage: "/clear",            description: "Clear current chat"),
-        SlashCommandItem(cmd: "/help",    usage: "/help",             description: "List all commands"),
+        SlashCommandItem(cmd: "/new",     usage: "/new",             description: "Start a new chat session"),
+        SlashCommandItem(cmd: "/rename",  usage: "/rename <title>",  description: "Rename current chat"),
+        SlashCommandItem(cmd: "/compact", usage: "/compact",         description: "Compact conversation memory"),
+        SlashCommandItem(cmd: "/snap",    usage: "/snap",            description: "Capture WoW screenshot"),
+        SlashCommandItem(cmd: "/style",   usage: "/style <mode>",    description: "brief | normal | detailed"),
+        SlashCommandItem(cmd: "/clear",   usage: "/clear",           description: "Clear current chat"),
+        SlashCommandItem(cmd: "/help",    usage: "/help",            description: "List all commands"),
     ]
 }
 
@@ -89,6 +87,13 @@ final class CompanionState: ObservableObject {
     @Published var ttsModelsNote: String?
     @Published var discoveredSTTModels: [String] = []
     @Published var isFetchingSTTModels: Bool = false
+    @Published var isTestingLive: Bool = false
+    @Published var liveTestResult: String?
+    @Published var liveTestSuccess: Bool = false
+    @Published var audioInputDevices: [AudioInputDevice] = AudioInputHelper.listInputDevices()
+    @Published var isTestingMic: Bool = false
+    @Published var micTestResult: String?
+    @Published var micTestSuccess: Bool = false
     @Published var sttModelsNote: String?
     @Published var discoveredWhisperModels: [URL] = LocalSpeechModels.discoverWhisperModels()
     @Published var whisperCLIPath: String? = SpeechInput.findWhisperCLI()
@@ -228,8 +233,8 @@ final class CompanionState: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.isLiveMicMuted = $0 }
             .store(in: &speechCancellables)
-        liveSession.onUserTranscript = { [weak self] delta in
-            self?.appendLiveTranscript(isUser: true, delta: delta)
+        liveSession.onUserTranscript = { [weak self] delta, replace in
+            self?.appendLiveTranscript(isUser: true, delta: delta, replace: replace)
         }
         liveSession.onModelTranscript = { [weak self] delta in
             self?.appendLiveTranscript(isUser: false, delta: delta)
@@ -240,6 +245,19 @@ final class CompanionState: ObservableObject {
         liveSession.onError = { [weak self] message in
             self?.voiceStatus = message
             self?.finishLiveTurn()
+        }
+        liveSession.onScreenshotCaptured = { [weak self] base64 in
+            self?.attachScreenshotToActiveEntry(base64JPEG: base64)
+        }
+        NotificationCenter.default.addObserver(
+            forName: .chromieScreenshotCaptured,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let base64 = note.object as? String else { return }
+            Task { @MainActor in
+                self?.attachScreenshotToActiveEntry(base64JPEG: base64)
+            }
         }
         self.availableCharacters = MemoryStore.listCharactersFromWTF(wowRoot: initialConfig.wowRoot)
         self.character = MemoryStore.loadCharacterFromWTF(wowRoot: initialConfig.wowRoot) ?? mem.character
@@ -340,6 +358,11 @@ final class CompanionState: ObservableObject {
                 character: character
             )
         )
+        let snapshotSessions = sessions
+        let snapshotConfig = config
+        Task.detached(priority: .utility) {
+            await ChatHistoryIndex.shared.scheduleSync(sessions: snapshotSessions, config: snapshotConfig)
+        }
         historySaveFailed = !saved
     }
 
@@ -580,14 +603,39 @@ final class CompanionState: ObservableObject {
         let activeConfig = config
         let activeChar = character
         let activeIntegrations = integrationManager.integrations
-        Task { @MainActor [weak self] in
-            await self?.liveSession.start(config: activeConfig, character: activeChar, integrations: activeIntegrations)
+        let wowOnline = isWoWRunning
+        var sessionContext = ""
+        if let sIdx = activeSessionIndex {
+            var ctxParts: [String] = []
+            if !sessions[sIdx].summary.isEmpty {
+                ctxParts.append("Summary: \(sessions[sIdx].summary)")
+            }
+            let recent = sessions[sIdx].entries.suffix(4).filter { !$0.isLoading && $0.provider != "Error" }
+            for item in recent {
+                ctxParts.append("Player: \(item.question)\nChromie: \(item.answer)")
+            }
+            sessionContext = ctxParts.joined(separator: "\n")
         }
+        Task { @MainActor [weak self] in
+            await self?.liveSession.start(
+                config: activeConfig,
+                character: activeChar,
+                integrations: activeIntegrations,
+
+                isWoWRunning: wowOnline,
+                sessionContext: sessionContext
+            )
+        }
+
+    }
+
+    func interruptLiveSpeech() {
+        liveSession.interruptSpeech()
     }
 
     func stopLiveCall() {
         liveSession.stop()
-        finishLiveTurn()
+        finishLiveTurn(force: true)
         voiceStatus = nil
     }
 
@@ -629,34 +677,45 @@ final class CompanionState: ObservableObject {
         return (sIdx, sessions[sIdx].entries.count - 1)
     }
 
-    private func appendLiveTranscript(isUser: Bool, delta: String) {
+    private func appendLiveTranscript(isUser: Bool, delta: String, replace: Bool = false) {
         if isUser {
+            let trimmedDelta = delta.trimmingCharacters(in: .whitespacesAndNewlines)
+            if liveEntryID == nil && trimmedDelta.isEmpty { return }
             if let sID = liveSessionID, let eID = liveEntryID,
                let sIdx = sessions.firstIndex(where: { $0.id == sID }),
                let eIdx = sessions[sIdx].entries.firstIndex(where: { $0.id == eID }),
                !sessions[sIdx].entries[eIdx].answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                finishLiveTurn()
+                finishLiveTurn(force: true)
             }
             guard let (sIdx, eIdx) = ensureLiveEntry(initialQuestion: "") else { return }
             let current = sessions[sIdx].entries[eIdx].question
-            let updatedQ = current.isEmpty ? delta.trimmingCharacters(in: .whitespacesAndNewlines) : current + delta
+            let updatedQ: String
+            if replace || current == "(Voice)" {
+                updatedQ = trimmedDelta.isEmpty ? current : trimmedDelta
+            } else {
+                updatedQ = current.isEmpty ? trimmedDelta : current + delta
+            }
             let prev = sessions[sIdx].entries[eIdx]
             sessions[sIdx].entries[eIdx] = QAEntry(
                 id: prev.id,
                 question: updatedQ,
                 context: prev.context,
                 hasScreenshot: prev.hasScreenshot,
+                screenshotPath: prev.screenshotPath,
                 provider: prev.provider,
                 answer: prev.answer,
                 spokenAnswer: prev.spokenAnswer,
                 isLoading: prev.isLoading,
                 timestamp: prev.timestamp
             )
-            if sessions[sIdx].title == "New Chat", updatedQ.count >= 12 {
+            if sessions[sIdx].title == "New Chat", updatedQ != "(Voice)", updatedQ.count >= 12 {
                 let trimmed = updatedQ.trimmingCharacters(in: .whitespacesAndNewlines)
                 sessions[sIdx].title = trimmed.count > 34 ? String(trimmed.prefix(34)) + "…" : trimmed
             }
         } else {
+            if liveEntryID == nil && delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return
+            }
             guard let (sIdx, eIdx) = ensureLiveEntry(initialQuestion: "(Voice)") else { return }
             sessions[sIdx].entries[eIdx].answer += delta
             sessions[sIdx].entries[eIdx].isLoading = false
@@ -664,18 +723,33 @@ final class CompanionState: ObservableObject {
         }
     }
 
-    private func finishLiveTurn() {
+    private func finishLiveTurn(force: Bool = false) {
         if let sID = liveSessionID, let eID = liveEntryID,
            let sIdx = sessions.firstIndex(where: { $0.id == sID }),
            let eIdx = sessions[sIdx].entries.firstIndex(where: { $0.id == eID }) {
+            let trimmedQ = sessions[sIdx].entries[eIdx].question.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedA = sessions[sIdx].entries[eIdx].answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !force && trimmedA.isEmpty && !trimmedQ.isEmpty && trimmedQ != "(Voice)" {
+                return
+            }
+            if trimmedA.isEmpty && (trimmedQ.isEmpty || trimmedQ == "(Voice)") {
+                sessions[sIdx].entries.remove(at: eIdx)
+                liveEntryID = nil
+                persistMemory()
+                return
+            }
             sessions[sIdx].entries[eIdx].isLoading = false
-            sessions[sIdx].entries[eIdx].answer = sessions[sIdx].entries[eIdx].answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            sessions[sIdx].entries[eIdx].answer = trimmedA
             sessions[sIdx].updatedAt = Date()
             persistMemory()
+            let targetChars = sessions[sIdx].entries.suffix(6).reduce(0) { $0 + $1.question.count + $1.answer.count }
+            let targetTokens = max(0, (sessions[sIdx].summary.count + targetChars) / 4)
+            if targetTokens > 5500 && sessions[sIdx].entries.count > 5 {
+                compactMemory(sessionID: sID)
+            }
         }
         liveEntryID = nil
     }
-
     private static func joinDictation(base: String, addition: String) -> String {
         let add = addition.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !add.isEmpty else { return base }
@@ -943,7 +1017,14 @@ final class CompanionState: ObservableObject {
 
         let pWatcher = PixelBridgeWatcher(
             onPayload: { [weak self] payload in
-                self?.handleIncomingPayload(payload.replacingOccurrences(of: "[ChromieAsk] ", with: ""))
+                guard let self else { return }
+                if payload.hasPrefix("[ChromieSync] ") {
+                    self.handleSyncPayload(String(payload.dropFirst("[ChromieSync] ".count)), appendQuests: false)
+                } else if payload.hasPrefix("[ChromieSync+] ") {
+                    self.handleSyncPayload(String(payload.dropFirst("[ChromieSync+] ".count)), appendQuests: true)
+                } else if !payload.hasPrefix("[ChromieSync") {
+                    self.handleIncomingPayload(payload.replacingOccurrences(of: "[ChromieAsk] ", with: ""))
+                }
             },
             onStatus: { [weak self] status in
                 self?.pixelBridgeStatus = status
@@ -953,7 +1034,46 @@ final class CompanionState: ObservableObject {
         pixelWatcher = pWatcher
     }
 
+    func handleSyncPayload(_ payload: String, appendQuests: Bool = false) {
+        if appendQuests {
+            let extra = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !extra.isEmpty else { return }
+            var updated = character
+            let current = (updated.quests ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !current.contains(extra) {
+                updated.quests = current.isEmpty ? extra : "\(current), \(extra)"
+                character = updated
+                persistMemory()
+            }
+            return
+        }
+        let parts = payload.components(separatedBy: " :: Quests: ")
+        let context = parts[0]
+        if let parsed = CharacterProfile.parse(from: context) {
+            var merged = parsed
+            if merged.name == character.name || merged.name == "Adventurer" {
+                if merged.name == "Adventurer" { merged.name = character.name }
+                if merged.race.isEmpty { merged.race = character.race }
+                if merged.faction.isEmpty { merged.faction = character.faction }
+                if merged.className == "Warrior" && !character.className.isEmpty && !context.contains("Warrior") {
+                    merged.className = character.className
+                    merged.classFile = character.classFile
+                }
+                if parts.count > 1, !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    merged.quests = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    merged.quests = character.quests
+                }
+            }
+            if merged != character {
+                character = merged
+                persistMemory()
+            }
+        }
+    }
+
     func handleIncomingPayload(_ payload: String) {
+        if payload.hasPrefix("[ChromieSync") { return }
         let sep = payload.contains(" :: Q: ") ? " :: Q: " : " | Q: "
         let context: String
         let question: String
@@ -965,20 +1085,30 @@ final class CompanionState: ObservableObject {
             question = payload
         }
 
-        if let parsed = CharacterProfile.parse(from: context) {
+        let ctxParts = context.components(separatedBy: " :: Quests: ")
+        if let parsed = CharacterProfile.parse(from: ctxParts[0]) {
             var merged = parsed
             if merged.name == character.name {
                 if merged.race.isEmpty { merged.race = character.race }
-                if merged.quests == nil { merged.quests = character.quests }
+                if ctxParts.count > 1, !ctxParts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    merged.quests = ctxParts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    merged.quests = character.quests
+                }
             }
             character = merged
         }
-
         if config.autoShowOnAsk {
             showSettings = false
             setOverlayVisible(true)
         }
         if question.hasPrefix("/"), handleSlashCommand(question) {
+            return
+        }
+        if liveCallState.isActive {
+            finishLiveTurn()
+            _ = ensureLiveEntry(initialQuestion: question)
+            liveSession.sendText(payload)
             return
         }
         submit(question: question, context: context, fullPrompt: payload, imageBase64: nil)
@@ -1027,11 +1157,25 @@ final class CompanionState: ObservableObject {
         submit(question: finalQ, context: character.name, fullPrompt: finalQ, imageBase64: imgB64)
 
     }
-
     private func handleSlashCommand(_ raw: String) -> Bool {
-        let parts = raw.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-        guard let cmd = parts.first?.lowercased() else { return false }
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard let first = parts.first else { return false }
+        let cmd = first.lowercased()
         let arg = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+        if let custom = config.customCommands.first(where: { $0.normalizedCommand == cmd }) {
+            let expanded = custom.expanded(with: arg)
+            guard !expanded.isEmpty else { return false }
+            if liveCallState.isActive {
+                finishLiveTurn()
+                _ = ensureLiveEntry(initialQuestion: raw)
+                liveSession.sendText(expanded)
+            } else {
+                submit(question: raw, context: character.name, fullPrompt: expanded, imageBase64: nil)
+            }
+            return true
+        }
 
         switch cmd {
         case "/next":
@@ -1077,18 +1221,6 @@ final class CompanionState: ObservableObject {
             appendLocalNote(question: raw, answer: helpText)
             return true
         default:
-            if let custom = config.customCommands.first(where: { $0.normalizedCommand == cmd }) {
-                let expanded = custom.expanded(with: arg)
-                guard !expanded.isEmpty else { return false }
-                if liveCallState.isActive {
-                    finishLiveTurn()
-                    _ = ensureLiveEntry(initialQuestion: raw)
-                    liveSession.sendText(expanded)
-                } else {
-                    submit(question: raw, context: character.name, fullPrompt: expanded, imageBase64: nil)
-                }
-                return true
-            }
             return false
         }
     }
@@ -1269,6 +1401,59 @@ final class CompanionState: ObservableObject {
         }
     }
 
+    func testLive() {
+        guard !isTestingLive else { return }
+        isTestingLive = true
+        liveTestResult = nil
+        let activeConfig = config
+        let start = Date()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let model = try await LiveVoiceSession.testConnection(config: activeConfig)
+                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                self.liveTestSuccess = true
+                self.liveTestResult = "✓ Connected (\(model), \(ms)ms)"
+            } catch {
+                self.liveTestSuccess = false
+                self.liveTestResult = "✗ \(error.localizedDescription)"
+            }
+            self.isTestingLive = false
+        }
+    }
+
+    func refreshAudioInputDevices() {
+        audioInputDevices = AudioInputHelper.listInputDevices()
+    }
+
+    func testMicrophone() {
+        guard !isTestingMic else { return }
+        isTestingMic = true
+        micTestResult = nil
+        let uid = config.micDeviceUID
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await AudioInputHelper.probeLevels(uid: uid)
+            switch result {
+            case .success(let levels):
+                let active = levels.filter { $0.peak > 0.005 }
+                if active.isEmpty {
+                    let maxPeak = levels.map(\.peak).max() ?? 0
+                    self.micTestSuccess = false
+                    self.micTestResult = String(format: "No strong signal detected (peak %.4f). Check mic gain or channel.", maxPeak)
+                } else {
+                    let summary = active.prefix(6).map { "Ch \($0.channel) (\(String(format: "%.2f", $0.peak)))" }.joined(separator: ", ")
+                    self.micTestSuccess = true
+                    self.micTestResult = "✓ Signal on: \(summary)"
+                }
+            case .failure(let error):
+                self.micTestSuccess = false
+                self.micTestResult = "✗ \(error.localizedDescription)"
+            }
+            self.isTestingMic = false
+        }
+    }
+
     func fetchLiveModels() {
         guard !isFetchingLiveModels else { return }
         isFetchingLiveModels = true
@@ -1376,9 +1561,9 @@ final class CompanionState: ObservableObject {
             history.append(LLMMessage(role: "user", content: item.question))
             history.append(LLMMessage(role: "assistant", content: item.answer))
         }
+        let savedCapture = imageBase64.flatMap { ScreenCapture.saveCapture(base64JPEG: $0) }
         history.append(LLMMessage(role: "user", content: fullPrompt, imageBase64: imageBase64))
-
-        let entry = QAEntry(question: question, context: context, hasScreenshot: imageBase64 != nil)
+        let entry = QAEntry(question: question, context: context, hasScreenshot: imageBase64 != nil, screenshotPath: savedCapture)
         sessions[sIdx].entries.append(entry)
         if sessions[sIdx].title == "New Chat" {
             let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1391,6 +1576,7 @@ final class CompanionState: ObservableObject {
         let activeConfig = config
         let activeCharacter = character
         let activeIntegrations = integrationManager.integrations
+        let wowOnline = isWoWRunning
         @MainActor final class StreamSpeechTracker {
             var spokenOffset = 0
         }
@@ -1414,7 +1600,8 @@ final class CompanionState: ObservableObject {
                     messages: history,
                     config: activeConfig,
                     character: activeCharacter,
-                    integrations: activeIntegrations
+                    integrations: activeIntegrations,
+                    isWoWRunning: wowOnline
                 ) { partial in
                     self.updateStreamingEntry(sessionID: targetSessionID, entryID: entryID, partial: partial)
                     if streamAutoSpeak, !partial.hasPrefix("_") {
@@ -1500,6 +1687,44 @@ final class CompanionState: ObservableObject {
         sessions[sIdx].entries[eIdx].answer = answer
         sessions[sIdx].entries[eIdx].isLoading = false
         sessions[sIdx].updatedAt = Date()
+        persistMemory()
+    }
+
+    func attachScreenshotToActiveEntry(base64JPEG: String) {
+        guard let filename = ScreenCapture.saveCapture(base64JPEG: base64JPEG) else { return }
+        if liveCallState.isActive {
+            guard let (sIdx, eIdx) = ensureLiveEntry(initialQuestion: "(Voice)") else { return }
+            let prev = sessions[sIdx].entries[eIdx]
+            sessions[sIdx].entries[eIdx] = QAEntry(
+                id: prev.id,
+                question: prev.question,
+                context: prev.context,
+                hasScreenshot: true,
+                screenshotPath: filename,
+                provider: prev.provider,
+                answer: prev.answer,
+                spokenAnswer: prev.spokenAnswer,
+                isLoading: prev.isLoading,
+                timestamp: prev.timestamp
+            )
+            persistMemory()
+            return
+        }
+        guard let sIdx = activeSessionIndex, !sessions[sIdx].entries.isEmpty else { return }
+        let eIdx = sessions[sIdx].entries.count - 1
+        let prev = sessions[sIdx].entries[eIdx]
+        sessions[sIdx].entries[eIdx] = QAEntry(
+            id: prev.id,
+            question: prev.question,
+            context: prev.context,
+            hasScreenshot: true,
+            screenshotPath: filename,
+            provider: prev.provider,
+            answer: prev.answer,
+            spokenAnswer: prev.spokenAnswer,
+            isLoading: prev.isLoading,
+            timestamp: prev.timestamp
+        )
         persistMemory()
     }
 }

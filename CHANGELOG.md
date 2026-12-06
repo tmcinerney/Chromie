@@ -1,5 +1,13 @@
 # Changelog
 
+
+## 0.1.36 — 2026-12-05
+
+- **Chromie chat tab (WoW Forever 1.60.1):** Switched chat interception to `EventRegistry` `"ChatFrame.OnEditBoxPreSendText"` so plain text in the Chromie tab no longer leaks to `/say` and stays untainted.
+- **Live quest & zone sync:** Added `[ChromieSync]` / `[ChromieSync+]` PixelBridge sync with 2.5s event batching and `wow_get_quest_log` live memory support.
+- **Live Voice:** Added barge-in ring-buffer ducking/interrupt, Skip button, mute flush (`audioStreamEnd` / `input_audio_buffer.commit`), and fixed orphan `(Voice)` / blank bubbles across tool calls.
+- **Tools & Search:** Added `web_search` (Bifrost `BraveSearch-brave_web_search` → direct Brave Search → Warcraft Wiki), `chat_history_search` (Bifrost `gemini-embedding-001` + Apple `NLEmbedding` hybrid), `memory_read`, and `wow_capture_screenshot` with inline chat thumbnails.
+- **Clipboard & UI:** Added Copy buttons on fenced code blocks, chat responses, and inline screenshots, plus numeric addon version comparison.
 ## 0.1.33 — 2026-09-05
 
 - Markdown memory: `USER.md`, `MEMORY.md`, daily notes and per-session transcripts under `~/Library/Application Support/Chromie/memory`; curated files injected at session start; `memory_search` / `memory_write` tools; session mirroring on every save; "Open memory folder" in settings; `--memory-add` / `--memory-search` CLI helpers.

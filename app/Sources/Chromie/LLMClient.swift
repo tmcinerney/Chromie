@@ -220,6 +220,17 @@ struct CustomSlashCommand: Identifiable, Codable, Equatable {
         }
         return arg.isEmpty ? p : "\(p)\n\nAdditional context: \(arg)"
     }
+
+    static let defaults: [CustomSlashCommand] = [
+        CustomSlashCommand(
+            command: "/next",
+            prompt: "Based on my level, zone, and active quests, where should I quest or grind next?"
+        ),
+        CustomSlashCommand(
+            command: "/dun",
+            prompt: "What dungeons fit my level right now, and where do I pick up their quests?"
+        ),
+    ]
 }
 
 struct CompanionConfig {
@@ -271,6 +282,9 @@ struct CompanionConfig {
         }
     }
 
+    var micDeviceUID: String
+    var micChannel: Int
+    var liveEchoGuard: Bool
     var apiKey: String {
         get { key(for: provider) }
         set {
@@ -457,6 +471,17 @@ struct CompanionConfig {
         }
     }
 
+    var braveSearchAPIKey: String {
+        get {
+            if let stored = Keychain.string(for: "brave.apiKey"), !stored.isEmpty { return stored }
+            if let envKey = ProcessInfo.processInfo.environment["BRAVE_API_KEY"], !envKey.isEmpty { return envKey }
+            return ""
+        }
+        set {
+            _ = Keychain.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), for: "brave.apiKey")
+        }
+    }
+
     static func load() -> CompanionConfig {
         let d = UserDefaults.standard
         let env = ProcessInfo.processInfo.environment
@@ -587,6 +612,12 @@ struct CompanionConfig {
            let decoded = try? JSONDecoder().decode([CustomSlashCommand].self, from: data) {
             loadedCommands = decoded
         }
+        if !d.bool(forKey: "seededDefaultCommands") {
+            for def in CustomSlashCommand.defaults where !loadedCommands.contains(where: { $0.normalizedCommand == def.normalizedCommand }) {
+                loadedCommands.append(def)
+            }
+            d.set(true, forKey: "seededDefaultCommands")
+        }
         let ovStyle = OverlayStyle(rawValue: d.string(forKey: "overlayStyle") ?? "") ?? .glass
 
 
@@ -628,7 +659,10 @@ struct CompanionConfig {
             overlayShortcut: decodeShortcut("overlayShortcut", default: .defaultOverlay),
             lockShortcut: decodeShortcut("lockShortcut", default: .defaultLock),
             customCommands: loadedCommands,
-            overlayStyle: ovStyle
+            overlayStyle: ovStyle,
+            micDeviceUID: d.string(forKey: "micDeviceUID") ?? "",
+            micChannel: d.object(forKey: "micChannel") != nil ? d.integer(forKey: "micChannel") : 0,
+            liveEchoGuard: d.object(forKey: "liveEchoGuard") != nil ? d.bool(forKey: "liveEchoGuard") : true
         )
     }
 
@@ -701,8 +735,10 @@ struct CompanionConfig {
         if let data = try? JSONEncoder().encode(liveCallShortcut) { d.set(data, forKey: "liveCallShortcut") }
         if let data = try? JSONEncoder().encode(overlayShortcut) { d.set(data, forKey: "overlayShortcut") }
         if let data = try? JSONEncoder().encode(lockShortcut) { d.set(data, forKey: "lockShortcut") }
-        if let data = try? JSONEncoder().encode(customCommands) { d.set(data, forKey: "customSlashCommands") }
         d.set(overlayStyle.rawValue, forKey: "overlayStyle")
+        d.set(micDeviceUID, forKey: "micDeviceUID")
+        d.set(micChannel, forKey: "micChannel")
+        d.set(liveEchoGuard, forKey: "liveEchoGuard")
     }
 }
 
@@ -735,7 +771,10 @@ struct LLMClient {
         return PromptStore.readBase(persona: persona)
     }
 
-    static func systemPrompt(for config: CompanionConfig, character: CharacterProfile? = nil) -> String {
+    static func systemPrompt(for config: CompanionConfig, character: CharacterProfile? = nil, isWoWRunning: Bool = false) -> String {
+        let wowStateLine = isWoWRunning
+            ? "\nWorld of Warcraft status: Online (the player is currently in-game)."
+            : "\nWorld of Warcraft status: OFFLINE (the game client is currently closed; the character snapshot below is from their last saved session, NOT live in-game telemetry — if asked where they are right now, note that WoW is offline and cite their last saved location)."
         var charLine = ""
         if let c = character, !c.name.isEmpty, c.name != "Adventurer" {
             var details = [c.name]
@@ -743,16 +782,16 @@ struct LLMClient {
             if !c.faction.isEmpty { details.append(c.faction) }
             if !c.race.isEmpty { details.append(c.race) }
             if !c.className.isEmpty && c.level > 0 { details.append(c.className) }
-            if !c.zone.isEmpty { details.append("in \(c.zone)") }
-            charLine = "\nCurrent player character: \(details.joined(separator: " "))."
+            if !c.zone.isEmpty { details.append("last seen in \(c.zone)") }
+            charLine = "\nPlayer character: \(details.joined(separator: " "))."
             if let q = c.quests, !q.isEmpty {
-                charLine += "\nActive quests: \(q)."
+                charLine += "\nSaved active quests: \(q)."
             }
         }
         let custom = config.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = custom.isEmpty ? defaultBasePrompt(for: config) : custom
         let memory = MemoryFiles.curatedBlock()
-        return "\(base)\(charLine)\(memory)\n\nFormatting: \(config.responseStyle.instruction)"
+        return "\(base)\(wowStateLine)\(charLine)\(memory)\n\nFormatting: \(config.responseStyle.instruction)"
     }
 
     private static func resolvedModel(for config: CompanionConfig) throws -> String {
@@ -763,10 +802,10 @@ struct LLMClient {
         return trimmed
     }
 
-    static func ask(messages: [LLMMessage], config: CompanionConfig, character: CharacterProfile? = nil) async throws -> (provider: String, answer: String) {
+    static func ask(messages: [LLMMessage], config: CompanionConfig, character: CharacterProfile? = nil, isWoWRunning: Bool = false) async throws -> (provider: String, answer: String) {
         var nonStreamConfig = config
         nonStreamConfig.useStreaming = false
-        return try await askStream(messages: messages, config: nonStreamConfig, character: character) { _ in }
+        return try await askStream(messages: messages, config: nonStreamConfig, character: character, isWoWRunning: isWoWRunning) { _ in }
     }
 
     static func reviewMemory(_ input: MemoryReviewInput, config: CompanionConfig) async throws -> [MemoryProposal] {
@@ -839,11 +878,12 @@ struct LLMClient {
         config: CompanionConfig,
         character: CharacterProfile? = nil,
         integrations: [any LocalIntegration] = [],
+        isWoWRunning: Bool = false,
         systemOverride: String? = nil,
         onChunk: @escaping @MainActor (String) -> Void
     ) async throws -> (provider: String, answer: String) {
         let model = try resolvedModel(for: config)
-        let sys = systemOverride ?? systemPrompt(for: config, character: character)
+        let sys = systemOverride ?? systemPrompt(for: config, character: character, isWoWRunning: isWoWRunning)
 
         if config.provider.isAnthropic {
             guard !config.apiKey.isEmpty else { throw LLMError.missingAPIKey("Anthropic") }
@@ -987,13 +1027,32 @@ struct LLMClient {
                 apiKey: apiKey
             )
 
+            var pendingScreenshotB64: String?
             for (idx, tc) in toolCalls.enumerated() {
                 let callID = (tc["id"] as? String) ?? "call_\(idx)"
-                let output = idx < toolOutputs.count ? toolOutputs[idx] : "Tool executed."
+                let rawOutput = idx < toolOutputs.count ? toolOutputs[idx] : "Tool executed."
+                if rawOutput.hasPrefix("__CHROMIE_SCREENSHOT__:") {
+                    pendingScreenshotB64 = String(rawOutput.dropFirst("__CHROMIE_SCREENSHOT__:".count))
+                    rawMessages.append([
+                        "role": "tool",
+                        "tool_call_id": callID,
+                        "content": "Screenshot captured and attached in the following user message."
+                    ])
+                } else {
+                    rawMessages.append([
+                        "role": "tool",
+                        "tool_call_id": callID,
+                        "content": rawOutput
+                    ])
+                }
+            }
+            if let b64 = pendingScreenshotB64 {
                 rawMessages.append([
-                    "role": "tool",
-                    "tool_call_id": callID,
-                    "content": output
+                    "role": "user",
+                    "content": [
+                        ["type": "text", "text": "Here is the current screenshot you captured."],
+                        ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(b64)"]]
+                    ]
                 ])
             }
         }

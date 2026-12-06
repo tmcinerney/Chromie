@@ -69,7 +69,49 @@ enum ScreenCapture {
               let b64 = encodeJPEG(from: pngData, maxDimension: 1280, quality: 0.72) else {
             return nil
         }
+            return (pngData, b64)
+    }
+
+    /// Non-interactive screenshot for AI/voice tool calls: captures WoW if visible, else the main display.
+    static func captureWoWOrDisplay() async -> (imageData: Data, jpegBase64: String)? {
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("chromie_snap_\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        let wid = findWoWWindowID()
+        let ok: Bool = await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                proc.arguments = wid.map { ["-x", "-o", "-l", "\($0)", tmpURL.path] } ?? ["-x", tmpURL.path]
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    cont.resume(returning: proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: tmpURL.path))
+                } catch {
+                    cont.resume(returning: false)
+                }
+            }
+        }
+
+        guard ok, let pngData = try? Data(contentsOf: tmpURL),
+              let b64 = encodeJPEG(from: pngData, maxDimension: 1280, quality: 0.72) else {
+            return nil
+        }
         return (pngData, b64)
+    }
+
+    /// Persists a base64 JPEG capture under Application Support/Chromie/captures and returns its filename.
+    static func saveCapture(base64JPEG: String) -> String? {
+        guard let data = Data(base64Encoded: base64JPEG), !data.isEmpty else { return nil }
+        AppPaths.ensure(AppPaths.capturesDirectory)
+        let filename = "\(UUID().uuidString).jpg"
+        let url = AppPaths.capturesDirectory.appendingPathComponent(filename)
+        do {
+            try data.write(to: url, options: .atomic)
+            return filename
+        } catch {
+            return nil
+        }
     }
 
     private static func encodeJPEG(from imageData: Data, maxDimension: Int, quality: Double) -> String? {
@@ -117,4 +159,8 @@ enum ScreenCapture {
         guard CGImageDestinationFinalize(dest) else { return nil }
         return (out as Data).base64EncodedString()
     }
+}
+
+extension Notification.Name {
+    static let chromieScreenshotCaptured = Notification.Name("chromieScreenshotCaptured")
 }

@@ -405,6 +405,8 @@ final class PCMStreamPlayer {
     private var streamCompleted = false
     private var generation = 0
     private var remainderByte: UInt8?
+    var onDrain: (@MainActor () -> Void)?
+    var pendingCount: Int { pendingBuffers }
     private var onFinish: (@MainActor () -> Void)?
     func prepare(sampleRate: Double = 24000, pitchCents: Double = 0, speed: Double = 1.0, onFinish: @escaping @MainActor () -> Void) throws {
         stop()
@@ -417,7 +419,7 @@ final class PCMStreamPlayer {
         eng.attach(node)
         if abs(pitchCents) > 1 {
             let timePitch = AVAudioUnitTimePitch()
-            timePitch.overlap = 32.0
+            timePitch.overlap = 8.0
             timePitch.pitch = Float(min(2400, max(-2400, pitchCents)))
             timePitch.rate = Float(min(2.0, max(0.5, speed)))
             eng.attach(timePitch)
@@ -437,6 +439,7 @@ final class PCMStreamPlayer {
         node.play()
         self.engine = eng
         self.playerNode = node
+        node.volume = 1.0
         self.format = fmt
     }
 
@@ -469,10 +472,13 @@ final class PCMStreamPlayer {
 
         let gen = generation
         pendingBuffers += 1
-        node.scheduleBuffer(buffer) { [weak self] in
+        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == gen else { return }
                 self.pendingBuffers = max(0, self.pendingBuffers - 1)
+                if self.pendingBuffers == 0 {
+                    self.onDrain?()
+                }
                 if self.streamCompleted && self.pendingBuffers == 0 {
                     let cb = self.onFinish
                     self.stop()
@@ -489,6 +495,19 @@ final class PCMStreamPlayer {
             stop()
             cb?()
         }
+    }
+
+    func flush() {
+        generation += 1
+        pendingBuffers = 0
+        remainderByte = nil
+        playerNode?.stop()
+        playerNode?.play()
+        playerNode?.volume = 1.0
+    }
+
+    func setVolume(_ volume: Float) {
+        playerNode?.volume = max(0, min(1, volume))
     }
 
     func stop() {
@@ -597,10 +616,14 @@ final class RealtimeTTSEngine: TTSEngine {
             }
             streamPlayer.enqueuePCM16(first)
         } catch {
+            let detail = LiveVoiceSession.describeWebSocketError(error, socket: ws)
             ws.cancel(with: .normalClosure, reason: nil)
             if activeTask === ws { activeTask = nil }
             streamPlayer.stop()
-            throw error
+            if let llmErr = error as? LLMError {
+                throw llmErr
+            }
+            throw LLMError.invalidResponse(detail)
         }
 
         streamLoopTask = Task { @MainActor [weak self] in
@@ -641,9 +664,12 @@ final class RealtimeTTSEngine: TTSEngine {
         } else if !s.hasPrefix("wss://") && !s.hasPrefix("ws://") {
             s = "wss://" + s
         }
+        let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? model
         if !s.contains("/realtime") && !s.contains("BidiGenerateContent") {
-            let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? model
             s += "/realtime?model=\(encodedModel)"
+        } else if !s.contains("BidiGenerateContent") && !s.contains("model=") && !encodedModel.isEmpty {
+            let sep = s.contains("?") ? "&" : "?"
+            s += "\(sep)model=\(encodedModel)"
         }
         guard let url = URL(string: s) else {
             throw LLMError.invalidURL(s)
@@ -710,9 +736,10 @@ final class RealtimeTTSEngine: TTSEngine {
         if !localeCode.isEmpty {
             speechCfg["languageCode"] = localeCode
         }
+        let cleanModel = model.hasPrefix("gemini/") ? String(model.dropFirst("gemini/".count)) : model
         try await sendJSON(ws, [
             "setup": [
-                "model": model.hasPrefix("models/") ? model : "models/\(model)",
+                "model": cleanModel.hasPrefix("models/") ? cleanModel : "models/\(cleanModel)",
                 "generationConfig": [
                     "responseModalities": ["AUDIO"],
                     "speechConfig": speechCfg

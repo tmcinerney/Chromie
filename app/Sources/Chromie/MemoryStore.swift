@@ -120,6 +120,7 @@ struct QAEntry: Identifiable, Codable {
     let question: String
     let context: String
     var hasScreenshot: Bool = false
+    var screenshotPath: String? = nil
     var provider: String = ""
     var answer: String = "Thinking..."
     var spokenAnswer: String? = nil
@@ -151,6 +152,7 @@ enum AppPaths {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Chromie", isDirectory: true)
     }
+    static var capturesDirectory: URL { supportDirectory.appendingPathComponent("captures", isDirectory: true) }
     static var memoryDirectory: URL { supportDirectory.appendingPathComponent("memory", isDirectory: true) }
     static var promptsDirectory: URL { supportDirectory.appendingPathComponent("prompts", isDirectory: true) }
     static var speechLogURL: URL { supportDirectory.appendingPathComponent("tts.log") }

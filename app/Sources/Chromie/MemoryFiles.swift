@@ -44,7 +44,7 @@ enum MemoryFiles {
         <memory>
         \(String(m.prefix(memoryLimit)))
         </memory>
-        Use memory_search to look up curated memory and notes when the answer isn't in this block.
+        Use memory_search to look up notes and memory_update to save, patch, or remove durable facts/preferences in USER.md or MEMORY.md (never claim something is saved without calling memory_update).
         """
     }
 

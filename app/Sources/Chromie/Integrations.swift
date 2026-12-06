@@ -50,7 +50,10 @@ final class IntegrationManager: ObservableObject {
         let list: [any LocalIntegration] = [
             QuestieDBIntegration(),
             SavedVariablesIntegration(),
+            WebSearchIntegration(),
             MemoryIntegration(),
+            ChatHistorySearchIntegration(),
+            ScreenCaptureIntegration(),
         ]
         self.integrations = list
         for item in list {
@@ -121,12 +124,43 @@ final class MemoryIntegration: LocalIntegration {
                         "required": ["query"]
                     ]
                 ]
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "memory_update",
+                    "description": "Save, patch, or remove a durable fact or preference in USER.md (player preferences, tone, habits, professions) or MEMORY.md (character, quest, or addon notes). Call this immediately whenever the player asks you to remember something or shares durable profile info.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "target": [
+                                "type": "string",
+                                "enum": ["user", "memory"],
+                                "description": "user for USER.md (player preferences/professions/habits), memory for MEMORY.md (game/quest/addon notes)."
+                            ],
+                            "action": [
+                                "type": "string",
+                                "enum": ["add", "patch", "remove"],
+                                "description": "add appends a bullet, patch replaces one exact line, remove deletes one exact line."
+                            ],
+                            "content": [
+                                "type": "string",
+                                "description": "Concise single-line fact to add or replacement line for patch."
+                            ],
+                            "old_text": [
+                                "type": "string",
+                                "description": "Exact existing line to replace (patch) or delete (remove)."
+                            ]
+                        ],
+                        "required": ["target", "action"]
+                    ]
+                ]
             ]
         ]
     }
 
     func canHandle(toolName: String) -> Bool {
-        isEnabled && toolName == "memory_search"
+        isEnabled && (toolName == "memory_search" || toolName == "memory_update")
     }
 
     func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
@@ -136,9 +170,324 @@ final class MemoryIntegration: LocalIntegration {
             let query = args["query"] as? String ?? ""
             let limit = args["limit"] as? Int ?? 8
             return MemoryFiles.search(query, limit: max(1, min(limit, 20)))
+        case "memory_update":
+            let target = args["target"] as? String ?? "memory"
+            let action = args["action"] as? String ?? "add"
+            let content = args["content"] as? String
+            let oldText = args["old_text"] as? String
+            do {
+                return try MemoryFiles.update(target: target, action: action, content: content, oldText: oldText)
+            } catch {
+                return "Memory update failed: \(error.localizedDescription)"
+            }
         default:
             return "Unsupported memory tool."
         }
+    }
+}
+
+// MARK: - Screen Capture Tool Integration
+
+final class ScreenCaptureIntegration: LocalIntegration {
+    let id = "wow_screen_capture"
+    let displayName = "Screen Capture (Tool)"
+    let summary = "Lets Chromie capture a screenshot of WoW on request in chat or voice."
+    var isEnabled = true
+
+    func detectStatus(wowRoot: URL?) -> IntegrationStatus {
+        guard isEnabled else { return .disabled }
+        return ScreenCapture.hasPermission()
+            ? .ready("Ready (Screen Recording granted)")
+            : .notInstalled("Needs Screen Recording permission")
+    }
+
+    func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
+        let s = detectStatus(wowRoot: wowRoot)
+        Task { @MainActor in onStatusChange(s) }
+    }
+
+    func toolSchemas() -> [[String: Any]] {
+        [
+            [
+                "type": "function",
+                "function": [
+                    "name": "wow_capture_screenshot",
+                    "description": "Capture a screenshot of the World of Warcraft window right now so you can see what the player is looking at (UI, quest dialog, map, gear, error, or surroundings).",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [:] as [String: Any],
+                        "required": [] as [String]
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    func canHandle(toolName: String) -> Bool {
+        isEnabled && toolName == "wow_capture_screenshot"
+    }
+
+    func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
+        guard ScreenCapture.hasPermission() else {
+            return "Screen Recording permission is not granted (open Settings → Access → Screen Recording)."
+        }
+        guard let cap = await ScreenCapture.captureWoWOrDisplay() else {
+            return "Failed to capture screenshot."
+        }
+        let b64 = cap.jpegBase64
+        Task { @MainActor in
+            NotificationCenter.default.post(name: .chromieScreenshotCaptured, object: b64)
+        }
+        return "__CHROMIE_SCREENSHOT__:\(cap.jpegBase64)"
+    }
+}
+// MARK: - Web Search Integration (Bifrost MCP BraveSearch -> Direct Brave -> Warcraft Wiki)
+
+final class WebSearchIntegration: LocalIntegration {
+    let id = "web_search"
+    let displayName = "Web Search (Bifrost / Brave / Wiki)"
+    let summary = "Searches the live web via Bifrost BraveSearch MCP (when configured), direct Brave Search API, or Warcraft Wiki."
+    var isEnabled = true
+
+    func detectStatus(wowRoot: URL?) -> IntegrationStatus {
+        guard isEnabled else { return .disabled }
+        if !(Keychain.string(for: "brave.apiKey") ?? "").isEmpty ||
+            !(ProcessInfo.processInfo.environment["BRAVE_API_KEY"] ?? "").isEmpty {
+            return .ready("Bifrost MCP / Brave Search ready")
+        }
+        return .ready("Bifrost MCP / Warcraft Wiki ready")
+    }
+
+    func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
+        let s = detectStatus(wowRoot: wowRoot)
+        Task { @MainActor in onStatusChange(s) }
+    }
+
+    func toolSchemas() -> [[String: Any]] {
+        [
+            [
+                "type": "function",
+                "function": [
+                    "name": "web_search",
+                    "description": "Search the live internet for WoW: Forever (1.60.1), Warcraft Classic trainers/quests/items/NPCs, patch info, or general facts.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "query": ["type": "string", "description": "Search query string."],
+                            "limit": ["type": "integer", "description": "Max results (1-8, default 5)."]
+                        ],
+                        "required": ["query"]
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    func canHandle(toolName: String) -> Bool {
+        isEnabled && toolName == "web_search"
+    }
+
+    func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
+        let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]) ?? [:]
+        let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return "Empty web search query." }
+        let limit = max(1, min((args["limit"] as? Int) ?? 5, 8))
+
+        if config.toolBridgeMode != .disabled, let bifrostResult = await searchBifrostMCP(query: query, limit: limit, config: config) {
+            return bifrostResult
+        }
+        let braveKey = config.braveSearchAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !braveKey.isEmpty {
+            return await searchBrave(query: query, limit: limit, apiKey: braveKey)
+        }
+        return await searchWarcraftWiki(query: query, limit: limit)
+    }
+
+    private func searchBifrostMCP(query: String, limit: Int, config: CompanionConfig) async -> String? {
+        let base: String
+        let key: String
+        if config.provider == .custom, !config.effectiveBaseURL.isEmpty {
+            base = config.effectiveBaseURL
+            key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if config.liveProfile.baseURL.lowercased().contains("bifrost") {
+            base = ModelDiscovery.normalizeOpenAIBase(config.liveProfile.baseURL, provider: .custom)
+            key = config.liveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            return nil
+        }
+        guard let url = try? LLMClient.openAIEndpoint(baseURL: base, suffix: "/mcp/tool/execute") else { return nil }
+        let argsData = (try? JSONSerialization.data(withJSONObject: ["query": query, "count": limit])) ?? Data("{}".utf8)
+        let argsString = String(data: argsData, encoding: .utf8) ?? "{}"
+        let payload: [String: Any] = [
+            "type": "function",
+            "function": [
+                "name": "BraveSearch-brave_web_search",
+                "arguments": argsString,
+            ],
+        ]
+        guard let req = try? LLMClient.makeRequest(
+            url: url,
+            headers: key.isEmpty ? [:] : ["Authorization": "Bearer \(key)"],
+            body: payload
+        ) else { return nil }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let content = (obj["content"] as? String) ?? (obj["result"] as? String),
+                  !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            return formatBifrostBraveContent(content, limit: limit)
+        } catch {
+            return nil
+        }
+    }
+
+    private func formatBifrostBraveContent(_ raw: String, limit: Int) -> String {
+        let lines = raw.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        var formatted: [String] = []
+        for line in lines.prefix(limit) {
+            if let d = line.data(using: .utf8),
+               let item = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                let title = (item["title"] as? String) ?? ""
+                let link = (item["url"] as? String) ?? ""
+                let desc = Self.stripHTML((item["description"] as? String) ?? "")
+                let extra = (item["extra_snippets"] as? [String])?.first.map { Self.stripHTML($0) } ?? ""
+                let body = [desc, extra].filter { !$0.isEmpty }.joined(separator: " ")
+                formatted.append("\(formatted.count + 1). \(title) (\(link))\n   \(body)")
+            }
+        }
+        return formatted.isEmpty ? Self.stripHTML(raw) : formatted.joined(separator: "\n")
+    }
+
+    private func searchBrave(query: String, limit: Int, apiKey: String) async -> String {
+        var comps = URLComponents(string: "https://api.search.brave.com/res/v1/web/search")
+        comps?.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "count", value: String(limit)),
+        ]
+        guard let url = comps?.url else { return "Invalid search URL." }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue(apiKey, forHTTPHeaderField: "X-Subscription-Token")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code) else {
+                let body = String(data: data, encoding: .utf8) ?? ""
+                return "Brave Search error HTTP \(code): \(String(body.prefix(200)))"
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let web = json["web"] as? [String: Any],
+                  let results = web["results"] as? [[String: Any]], !results.isEmpty else {
+                return "No Brave Search results for \"\(query)\"."
+            }
+            return results.prefix(limit).enumerated().map { idx, item in
+                let title = (item["title"] as? String) ?? ""
+                let link = (item["url"] as? String) ?? ""
+                let desc = Self.stripHTML((item["description"] as? String) ?? "")
+                return "\(idx + 1). \(title) (\(link))\n   \(desc)"
+            }.joined(separator: "\n")
+        } catch {
+            return "Brave Search request failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func searchWarcraftWiki(query: String, limit: Int) async -> String {
+        var comps = URLComponents(string: "https://warcraft.wiki.gg/api.php")
+        comps?.queryItems = [
+            URLQueryItem(name: "action", value: "query"),
+            URLQueryItem(name: "list", value: "search"),
+            URLQueryItem(name: "srsearch", value: query),
+            URLQueryItem(name: "srlimit", value: String(limit)),
+            URLQueryItem(name: "format", value: "json"),
+        ]
+        guard let url = comps?.url else { return "Invalid Warcraft Wiki URL." }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("Chromie/1.0 (macOS WoW Companion)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code) else {
+                return "Warcraft Wiki search error HTTP \(code)."
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let qObj = json["query"] as? [String: Any],
+                  let results = qObj["search"] as? [[String: Any]], !results.isEmpty else {
+                return "No Warcraft Wiki matches for \"\(query)\"."
+            }
+            let formatted = results.prefix(limit).enumerated().map { idx, item in
+                let title = (item["title"] as? String) ?? ""
+                let slug = title.replacingOccurrences(of: " ", with: "_")
+                let snippet = Self.stripHTML((item["snippet"] as? String) ?? "")
+                return "\(idx + 1). \(title) (https://warcraft.wiki.gg/wiki/\(slug))\n   \(snippet)"
+            }.joined(separator: "\n")
+            return formatted
+        } catch {
+            return "Web search failed: \(error.localizedDescription)"
+        }
+    }
+
+    private static func stripHTML(_ raw: String) -> String {
+        let noTags = raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        return noTags
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&#039;", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - Semantic Chat History Search Integration
+
+final class ChatHistorySearchIntegration: LocalIntegration {
+    let id = "chat_history_search"
+    let displayName = "Chat History Semantic Search"
+    let summary = "Searches past chat conversations and memory notes using embeddings + keywords."
+    var isEnabled = true
+
+    func detectStatus(wowRoot: URL?) -> IntegrationStatus {
+        isEnabled ? .ready("Hybrid embeddings + keyword search ready") : .disabled
+    }
+
+    func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
+        let s = detectStatus(wowRoot: wowRoot)
+        Task { @MainActor in onStatusChange(s) }
+    }
+
+    func toolSchemas() -> [[String: Any]] {
+        [
+            [
+                "type": "function",
+                "function": [
+                    "name": "chat_history_search",
+                    "description": "Semantically search past chat sessions and memory notes by topic, question, or keyword (use when the player asks about something discussed earlier or in a previous chat).",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "query": ["type": "string", "description": "Natural-language topic or keywords to search past chats."],
+                            "limit": ["type": "integer", "description": "Max snippets to return (1-12, default 5)."]
+                        ],
+                        "required": ["query"]
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    func canHandle(toolName: String) -> Bool {
+        isEnabled && toolName == "chat_history_search"
+    }
+
+    func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
+        let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]) ?? [:]
+        let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = max(1, min((args["limit"] as? Int) ?? 5, 12))
+        return await ChatHistoryIndex.shared.search(query: query, limit: limit, config: config)
     }
 }
 
@@ -189,25 +538,29 @@ final class SavedVariablesIntegration: LocalIntegration {
     }
 
     func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
-        let profile = MemoryStore.loadCharacterFromWTF(wowRoot: config.wowRoot)
+        let liveChar = MemoryStore.load().character
+        let wtfProfile = MemoryStore.loadCharacterFromWTF(wowRoot: config.wowRoot)
         let lastAsk = MemoryStore.loadLastAskFromWTF(wowRoot: config.wowRoot)
         var lines: [String] = []
-        if let p = profile {
-            lines.append("Character: \(p.name) (L\(p.level) \(p.faction) \(p.race) \(p.className) in \(p.zone))")
-            if let q = p.quests, !q.isEmpty {
-                lines.append("Active Quests: \(q)")
+        if !liveChar.name.isEmpty {
+            lines.append("Live Character: \(liveChar.name) (L\(liveChar.level) \(liveChar.faction) \(liveChar.race) \(liveChar.className) in \(liveChar.zone))")
+            if let lq = liveChar.quests, !lq.isEmpty {
+                lines.append("Live Active Quests (synced in-game): \(lq)")
             }
         }
-        if let ask = lastAsk {
-            lines.append("Last /ask (\(ask.time)): \(ask.payload)")
-            if !ask.quests.isEmpty {
-                lines.append("Full Quest Log: \(ask.quests)")
+        if let p = wtfProfile {
+            if let q = p.quests, !q.isEmpty, q != liveChar.quests {
+                lines.append("SavedVariables Quests (last /rl): \(q)")
+            } else if liveChar.name.isEmpty {
+                lines.append("Character: \(p.name) (L\(p.level) \(p.faction) \(p.race) \(p.className) in \(p.zone))")
             }
         }
-        return lines.isEmpty ? "No SavedVariables character snapshot found yet (run /rl in WoW)." : lines.joined(separator: "\n")
+        if let ask = lastAsk, !ask.quests.isEmpty, ask.quests != liveChar.quests {
+            lines.append("Last /ask Full Quest Log (\(ask.time)): \(ask.quests)")
+        }
+        return lines.isEmpty ? "No character or quest snapshot found yet." : lines.joined(separator: "\n")
     }
 }
-
 // MARK: - QuestieDB Forever Integration (Auto-detected + SQLite FTS5)
 
 final class QuestieDBIntegration: LocalIntegration {

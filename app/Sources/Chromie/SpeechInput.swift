@@ -85,7 +85,7 @@ final class SpeechInput: NSObject, ObservableObject {
     var onTranscript: ((String) -> Void)?
     var onPartial: ((String) -> Void)?
     var onError: ((String) -> Void)?
-    private var recorder: AVAudioRecorder?
+    private var wavFile: AVAudioFile?
     private var fileURL: URL?
     private var audioEngine: AVAudioEngine?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -128,10 +128,10 @@ final class SpeechInput: NSObject, ObservableObject {
 
     func toggle(config: CompanionConfig) {
         if isRecording {
-            if analyzerStorage != nil || audioEngine != nil {
-                stopAppleStreaming(emit: true, config: config)
-            } else {
+            if wavFile != nil {
                 finishRecording(config: config)
+            } else if analyzerStorage != nil || audioEngine != nil {
+                stopAppleStreaming(emit: true, config: config)
             }
         } else {
             guard !isStarting else { return }
@@ -146,10 +146,10 @@ final class SpeechInput: NSObject, ObservableObject {
 
     func stopDictation(config: CompanionConfig) {
         guard isRecording else { return }
-        if analyzerStorage != nil || audioEngine != nil {
-            stopAppleStreaming(emit: true, config: config)
-        } else {
+        if wavFile != nil {
             finishRecording(config: config)
+        } else if analyzerStorage != nil || audioEngine != nil {
+            stopAppleStreaming(emit: true, config: config)
         }
     }
     func cancel() {
@@ -164,8 +164,7 @@ final class SpeechInput: NSObject, ObservableObject {
         recognitionTask = nil
         recognizerRef = nil
         latestPartial = ""
-        recorder?.stop()
-        recorder = nil
+        wavFile = nil
         if let url = fileURL {
             try? FileManager.default.removeItem(at: url)
             fileURL = nil
@@ -193,10 +192,12 @@ final class SpeechInput: NSObject, ObservableObject {
             return
         }
         if config.sttProvider == .apple {
+#if compiler(>=6.2)
             if #available(macOS 26.0, *), SpeechTranscriber.isAvailable {
                 await startModernAppleStreaming(config: config)
                 return
             }
+#endif
             let speechGranted = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
             }
@@ -210,7 +211,7 @@ final class SpeechInput: NSObject, ObservableObject {
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("chromie-input-\(UUID().uuidString).wav")
-        let settings: [String: Any] = [
+        let wavSettings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatLinearPCM),
             AVSampleRateKey: 16_000,
             AVNumberOfChannelsKey: 1,
@@ -219,14 +220,30 @@ final class SpeechInput: NSObject, ObservableObject {
             AVLinearPCMIsBigEndianKey: false,
         ]
         do {
-            let recorder = try AVAudioRecorder(url: url, settings: settings)
-            recorder.prepareToRecord()
-            guard recorder.record() else {
-                try? FileManager.default.removeItem(at: url)
-                fail("Could not start microphone recording.")
+            let engine = AVAudioEngine()
+            AudioInputHelper.applyInputDevice(uid: config.micDeviceUID, to: engine)
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                fail("No usable microphone input. Pick an input in Settings → Voice → Microphone.")
                 return
             }
-            self.recorder = recorder
+            let outFile = try AVAudioFile(forWriting: url, settings: wavSettings)
+            let procFmt = outFile.processingFormat
+            guard let monoFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false),
+                  let converter = AVAudioConverter(from: monoFmt, to: procFmt) else {
+                fail("Could not initialize WAV recorder format.")
+                return
+            }
+            let preferredChannel = config.micChannel
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+                guard let mono = AudioInputHelper.extractMonoFloat32(from: buffer, preferredChannel: preferredChannel),
+                      let pcm = Self.convertBuffer(mono, using: converter, targetFormat: procFmt) else { return }
+                try? outFile.write(from: pcm)
+            }
+            try engine.start()
+            self.audioEngine = engine
+            self.wavFile = outFile
             self.fileURL = url
             self.isRecording = true
             self.status = "Listening…"
@@ -245,6 +262,7 @@ final class SpeechInput: NSObject, ObservableObject {
         do {
             recognizerRef = recognizer
             let engine = AVAudioEngine()
+            AudioInputHelper.applyInputDevice(uid: config.micDeviceUID, to: engine)
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
@@ -254,11 +272,14 @@ final class SpeechInput: NSObject, ObservableObject {
                 format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1) ?? format
             }
             guard format.sampleRate > 0, format.channelCount > 0 else {
-                fail("No usable microphone input. Pick an input in System Settings → Sound.")
+                fail("No usable microphone input. Pick an input in Settings → Voice → Microphone.")
                 return
             }
+            let preferredChannel = config.micChannel
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
+                if let mono = AudioInputHelper.extractMonoFloat32(from: buffer, preferredChannel: preferredChannel) {
+                    request.append(mono)
+                }
             }
             engine.prepare()
             try engine.start()
@@ -299,6 +320,7 @@ final class SpeechInput: NSObject, ObservableObject {
         }
     }
 
+#if compiler(>=6.2)
     @available(macOS 26.0, *)
     private func startModernAppleStreaming(config: CompanionConfig) async {
         let requested = Locale(identifier: config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage)
@@ -321,17 +343,19 @@ final class SpeechInput: NSObject, ObservableObject {
 
         do {
             let engine = AVAudioEngine()
+            AudioInputHelper.applyInputDevice(uid: config.micDeviceUID, to: engine)
             let input = engine.inputNode
             var format = input.outputFormat(forBus: 0)
             if format.sampleRate <= 0 || format.channelCount == 0 {
                 format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1) ?? format
             }
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                fail("No usable microphone input. Pick an input in System Settings → Sound.")
+            guard format.sampleRate > 0, format.channelCount > 0,
+                  let monoFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false) else {
+                fail("No usable microphone input. Pick an input in Settings → Voice → Microphone.")
                 return
             }
-            let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: format) ?? format
-            let converter = targetFormat == format ? nil : AVAudioConverter(from: format, to: targetFormat)
+            let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: monoFmt) ?? monoFmt
+            let converter = targetFormat == monoFmt ? nil : AVAudioConverter(from: monoFmt, to: targetFormat)
 
             var streamContinuation: AsyncStream<AnalyzerInput>.Continuation?
             let stream = AsyncStream<AnalyzerInput> { streamContinuation = $0 }
@@ -340,12 +364,14 @@ final class SpeechInput: NSObject, ObservableObject {
             let analyzer = SpeechAnalyzer(inputSequence: stream, modules: [transcriber])
             try await analyzer.prepareToAnalyze(in: targetFormat)
 
+            let preferredChannel = config.micChannel
             input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+                guard let mono = AudioInputHelper.extractMonoFloat32(from: buffer, preferredChannel: preferredChannel) else { return }
                 if let converter,
-                   let converted = Self.convertBuffer(buffer, using: converter, targetFormat: targetFormat) {
+                   let converted = Self.convertBuffer(mono, using: converter, targetFormat: targetFormat) {
                     continuation.yield(AnalyzerInput(buffer: converted))
                 } else if converter == nil {
-                    continuation.yield(AnalyzerInput(buffer: buffer))
+                    continuation.yield(AnalyzerInput(buffer: mono))
                 }
             }
             engine.prepare()
@@ -387,6 +413,7 @@ final class SpeechInput: NSObject, ObservableObject {
         }
     }
 
+#endif
     private static func appendSegment(_ base: String, _ segment: String) -> String {
         let seg = segment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !seg.isEmpty else { return base }
@@ -413,6 +440,7 @@ final class SpeechInput: NSObject, ObservableObject {
     }
 
     private func finishModernAnalyzer(cancel: Bool) {
+#if compiler(>=6.2)
         if #available(macOS 26.0, *),
            let cont = analyzerInputContinuation as? AsyncStream<AnalyzerInput>.Continuation {
             cont.finish()
@@ -436,6 +464,12 @@ final class SpeechInput: NSObject, ObservableObject {
         } else {
             analyzerStorage = nil
         }
+#else
+        analyzerInputContinuation = nil
+        analyzerTask?.cancel()
+        analyzerTask = nil
+        analyzerStorage = nil
+#endif
     }
 
     private func stopAppleStreaming(emit: Bool, config: CompanionConfig) {
@@ -451,6 +485,7 @@ final class SpeechInput: NSObject, ObservableObject {
         isRecording = false
 
         if wasModern {
+#if compiler(>=6.2)
             let taskToWait = analyzerTask
             if #available(macOS 26.0, *),
                let cont = analyzerInputContinuation as? AsyncStream<AnalyzerInput>.Continuation {
@@ -486,6 +521,7 @@ final class SpeechInput: NSObject, ObservableObject {
                 latestPartial = ""
             }
             return
+#endif
         }
 
         let finalText = Self.cleanup(latestPartial, removeFillers: config.sttCleanup)
@@ -503,8 +539,10 @@ final class SpeechInput: NSObject, ObservableObject {
     }
 
     private func finishRecording(config: CompanionConfig) {
-        recorder?.stop()
-        recorder = nil
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        audioEngine?.stop()
+        audioEngine = nil
+        wavFile = nil
         isRecording = false
         guard let url = fileURL else { return }
         fileURL = nil

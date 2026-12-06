@@ -62,6 +62,8 @@ struct OverlayView: View {
     @ObservedObject var state: CompanionState
     @ViewState private var pendingHistoryID: UUID?
     @ViewState private var deletingChat = false
+    @ViewState private var copiedEntryID: UUID?
+    @ViewState private var copiedImageID: UUID?
 
     private var showChrome: Bool {
         !state.config.minimalInGame
@@ -98,7 +100,7 @@ struct OverlayView: View {
                     .opacity(showChrome ? 1 : 0)
                     .allowsHitTesting(showChrome)
                 }
-                .overlay(alignment: .bottom) {
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     inputBar
                         .background(.ultraThinMaterial)
                         .background(Color.black.opacity(0.60))
@@ -177,7 +179,7 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var headerBar: some View {
-            Group {
+            VStack(spacing: 0) {
                 HStack(spacing: Chrome.itemSpacing) {
                 HStack(spacing: 6) {
                     CharacterAvatarView(profile: state.character, size: 24)
@@ -287,7 +289,7 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var sessionBar: some View {
-        Group {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
             if state.isRenamingChat {
                 TextField("Chat title...", text: $state.renameDraft)
@@ -431,7 +433,7 @@ struct OverlayView: View {
             ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 12) {
                         if !state.activeSession.summary.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Button {
@@ -465,94 +467,147 @@ struct OverlayView: View {
                         ForEach(state.entries) { entry in
                             VStack(alignment: .leading, spacing: 8) {
                                 // Player message
-                                HStack(alignment: .top, spacing: 8) {
-                                    CharacterAvatarView(profile: state.character, size: 24)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(state.character.name)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundColor(state.character.classColor)
-                                            if !state.character.summaryLabel.isEmpty {
-                                                Text(state.character.summaryLabel)
-                                                    .font(.caption2)
-                                                    .foregroundColor(state.character.factionColor.opacity(0.85))
-                                            }
-                                            if entry.hasScreenshot {
-                                                Label("Snap", systemImage: "camera.fill")
-                                                    .font(.caption2)
-                                                    .foregroundColor(Chrome.gold)
-                                            }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(state.character.name)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(state.character.classColor)
+                                        if entry.hasScreenshot {
+                                            Label("Snap", systemImage: "camera.fill")
+                                                .font(.caption2)
+                                                .foregroundColor(Chrome.gold)
                                         }
-                                        Text(entry.question)
-                                            .font(.system(size: 13 * state.config.fontScale))
-                                            .foregroundColor(.white)
+                                    }
+                                    Text(entry.question)
+                                        .font(.system(size: 13 * state.config.fontScale))
+                                        .foregroundColor(.white)
+                                    if let shotName = entry.screenshotPath {
+                                        let shotURL = AppPaths.capturesDirectory.appendingPathComponent(shotName)
+                                        if let img = NSImage(contentsOf: shotURL) {
+                                            ZStack(alignment: .topTrailing) {
+                                                Button {
+                                                    NSWorkspace.shared.open(shotURL)
+                                                } label: {
+                                                    Image(nsImage: img)
+                                                        .resizable()
+                                                        .aspectRatio(contentMode: .fit)
+                                                        .frame(maxWidth: .infinity, maxHeight: 140, alignment: .leading)
+                                                        .cornerRadius(7)
+                                                        .overlay(
+                                                            RoundedRectangle(cornerRadius: 7)
+                                                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                                        )
+                                                }
+                                                .buttonStyle(.plain)
+                                                .help("Click to open full screenshot")
+
+                                                Button {
+                                                    NSPasteboard.general.clearContents()
+                                                    NSPasteboard.general.writeObjects([img])
+                                                    copiedImageID = entry.id
+                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                                        if copiedImageID == entry.id { copiedImageID = nil }
+                                                    }
+                                                } label: {
+                                                    Image(systemName: copiedImageID == entry.id ? "checkmark" : "doc.on.doc")
+                                                        .font(.caption2)
+                                                        .foregroundColor(copiedImageID == entry.id ? .green : .white)
+                                                        .padding(5)
+                                                        .background(Color.black.opacity(0.65))
+                                                        .cornerRadius(5)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .padding(5)
+                                                .help("Copy screenshot to clipboard")
+                                            }
+                                            .padding(.top, 2)
+                                        }
                                     }
                                 }
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.white.opacity(isTrackerResting ? 0 : 0.05))
+                                .background(
+                                    isTrackerResting
+                                        ? Color.black.opacity(0.45)
+                                        : Color.white.opacity(0.05)
+                                )
                                 .cornerRadius(8)
 
                                 // Companion response
-                                HStack(alignment: .top, spacing: 8) {
-                                    CompanionAvatarView(symbol: state.config.companionIcon, size: 24)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack {
-                                            Text(state.config.companionName.isEmpty ? "Chromie" : state.config.companionName)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.35))
-                                                .help(entry.provider)
-                                            if !entry.isLoading && !entry.answer.isEmpty && !entry.answer.hasPrefix("_Running ") {
-                                                Button {
-                                                    state.toggleSpeak(entry: entry)
-                                                } label: {
-                                                    Image(systemName: state.speakingEntryID == entry.id ? "stop.circle.fill" : "speaker.wave.2")
-                                                        .font(.caption2)
-                                                        .foregroundColor(state.speakingEntryID == entry.id ? .orange : .white.opacity(0.45))
-                                                }
-                                                .buttonStyle(.plain)
-                                                .help(state.speakingEntryID == entry.id ? "Stop speaking" : "Read aloud")
-                                            }
-                                        }
-                                        if entry.isLoading {
-                                            HStack(spacing: 6) {
-                                                ProgressView().scaleEffect(0.6)
-                                                Text("Thinking...")
-                                                    .font(.caption)
-                                                    .foregroundColor(.secondary)
-                                            }
-                                        } else {
-                                            MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale, onWay: { x, y in state.copyWay(x: x, y: y, entryID: entry.id) })
-                                                .environment(\.openURL, OpenURLAction { url in
-                                                    guard url.scheme == "chromie-way" else { return .systemAction }
-                                                    let pair = url.absoluteString.replacingOccurrences(of: "chromie-way:", with: "")
-                                                    let parts = pair.split(separator: ",")
-                                                    guard parts.count == 2 else { return .systemAction }
-                                                    state.copyWay(
-                                                        x: parts[0].trimmingCharacters(in: .whitespaces),
-                                                        y: parts[1].trimmingCharacters(in: .whitespaces),
-                                                        entryID: entry.id
-                                                    )
-                                                    return .handled
-                                                })
-
-                                            if state.copiedWayEntry == entry.id, let copied = state.copiedWayLabel {
-                                                Label("Copied \(copied)", systemImage: "mappin.and.ellipse")
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(state.config.companionName.isEmpty ? "Chromie" : state.config.companionName)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(Color(red: 1.0, green: 0.84, blue: 0.35))
+                                            .help(entry.provider)
+                                        if !isTrackerResting && !entry.isLoading && !entry.answer.isEmpty && !entry.answer.hasPrefix("_Running ") {
+                                            Button {
+                                                state.toggleSpeak(entry: entry)
+                                            } label: {
+                                                Image(systemName: state.speakingEntryID == entry.id ? "stop.circle.fill" : "speaker.wave.2")
                                                     .font(.caption2)
-                                                    .foregroundColor(.green)
+                                                    .foregroundColor(state.speakingEntryID == entry.id ? .orange : .white.opacity(0.45))
                                             }
+                                            .buttonStyle(.plain)
+                                            .help(state.speakingEntryID == entry.id ? "Stop speaking" : "Read aloud")
+                                            Button {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString(entry.answer, forType: .string)
+                                                copiedEntryID = entry.id
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                                    if copiedEntryID == entry.id { copiedEntryID = nil }
+                                                }
+                                            } label: {
+                                                Image(systemName: copiedEntryID == entry.id ? "checkmark" : "doc.on.doc")
+                                                    .font(.caption2)
+                                                    .foregroundColor(copiedEntryID == entry.id ? .green : .white.opacity(0.45))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("Copy answer to clipboard")
+                                        }
+                                    }
+                                    if entry.isLoading {
+                                        HStack(spacing: 6) {
+                                            ProgressView().scaleEffect(0.6)
+                                            Text("Thinking...")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                    } else {
+                                        MarkdownBlocksView(text: entry.answer, fontScale: state.config.fontScale, onWay: { x, y in state.copyWay(x: x, y: y, entryID: entry.id) })
+                                            .environment(\.openURL, OpenURLAction { url in
+                                                guard url.scheme == "chromie-way" else { return .systemAction }
+                                                let pair = url.absoluteString.replacingOccurrences(of: "chromie-way:", with: "")
+                                                let parts = pair.split(separator: ",")
+                                                guard parts.count == 2 else { return .systemAction }
+                                                state.copyWay(
+                                                    x: parts[0].trimmingCharacters(in: .whitespaces),
+                                                    y: parts[1].trimmingCharacters(in: .whitespaces),
+                                                    entryID: entry.id
+                                                )
+                                                return .handled
+                                            })
 
-                                            if entry.provider == "Error" {
-                                                Text("Error")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundColor(.red)
-                                            }
+                                        if state.copiedWayEntry == entry.id, let copied = state.copiedWayLabel {
+                                            Label("Copied \(copied)", systemImage: "mappin.and.ellipse")
+                                                .font(.caption2)
+                                                .foregroundColor(.green)
+                                        }
+
+                                        if entry.provider == "Error" {
+                                            Text("Error")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(.red)
                                         }
                                     }
                                 }
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Chrome.gold.opacity(isTrackerResting ? 0 : 0.06))
+                                .background(
+                                    isTrackerResting
+                                        ? Color.black.opacity(0.45)
+                                        : Chrome.gold.opacity(0.06)
+                                )
                                 .cornerRadius(8)
                             }
                             .id(entry.id)
@@ -561,7 +616,7 @@ struct OverlayView: View {
                     .background(SlimScrollbars())
                     .shadow(
                         color: state.config.overlayStyle == .wowTracker ? .black.opacity(0.95) : .clear,
-                        radius: state.config.overlayStyle == .wowTracker ? 1.2 : 0,
+                        radius: state.config.overlayStyle == .wowTracker ? 2.2 : 0,
                         x: 1,
                         y: 1
                     )
@@ -593,7 +648,8 @@ struct OverlayView: View {
                     }
                 }
                 .onChange(of: state.entries.last?.answer) {
-                    if let last = state.entries.last {
+                    if state.focusedEntryIndex >= state.entries.count - 1,
+                       let last = state.entries.last {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
@@ -614,7 +670,7 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var inputBar: some View {
-        Group {
+        VStack(spacing: 0) {
             Divider().overlay(Color.white.opacity(0.12))
 
         if state.draftQuestion.hasPrefix("/") && !state.draftQuestion.contains(" ") {
@@ -696,6 +752,21 @@ struct OverlayView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.white.opacity(0.9))
                 Spacer()
+                if case .speaking = state.liveCallState {
+                    Button {
+                        state.interruptLiveSpeech()
+                    } label: {
+                        Label("Skip", systemImage: "forward.end.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Chrome.gold)
+                            .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Interrupt Chromie and speak now")
+                }
                 Button {
                     state.toggleLiveMute()
                 } label: {
@@ -807,49 +878,60 @@ private struct TurnJumperPill: View {
     let entries: [QAEntry]
     @Binding var focusedIndex: Int
     let proxy: ScrollViewProxy
+    @ViewState private var lastUpTap: Date = .distantPast
+    @ViewState private var lastDownTap: Date = .distantPast
 
     var body: some View {
         let count = entries.count
         let current = min(max(0, focusedIndex < 0 ? count - 1 : focusedIndex), count - 1)
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Button {
-                let next = max(0, current - 1)
-                focusedIndex = next
+                let now = Date()
+                let isDouble = now.timeIntervalSince(lastUpTap) < 0.35
+                lastUpTap = now
+                let target = isDouble ? 0 : max(0, current - 1)
+                focusedIndex = target
                 withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo(entries[next].id, anchor: .top)
+                    proxy.scrollTo(entries[target].id, anchor: .top)
                 }
             } label: {
                 Image(systemName: "chevron.up")
                     .font(.caption2.weight(.semibold))
-                    .frame(width: 18, height: 18)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(current == 0)
             .opacity(current == 0 ? 0.35 : 0.9)
-            .help("Jump to previous turn")
+            .help("Click: previous turn • Double-click: jump to top")
 
             Text("\(current + 1)/\(count)")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundColor(.white.opacity(0.65))
+                .padding(.horizontal, 2)
 
             Button {
-                let next = min(count - 1, current + 1)
-                focusedIndex = next
+                let now = Date()
+                let isDouble = now.timeIntervalSince(lastDownTap) < 0.35
+                lastDownTap = now
+                let target = isDouble ? (count - 1) : min(count - 1, current + 1)
+                focusedIndex = target
                 withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo(entries[next].id, anchor: next == count - 1 ? .bottom : .top)
+                    proxy.scrollTo(entries[target].id, anchor: target == count - 1 ? .bottom : .top)
                 }
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
-                    .frame(width: 18, height: 18)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(current >= count - 1)
             .opacity(current >= count - 1 ? 0.35 : 0.9)
-            .help("Jump to next turn")
+            .help("Click: next turn • Double-click: jump to bottom")
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
         .background(.ultraThinMaterial)
         .background(Color.black.opacity(0.45))
         .cornerRadius(10)

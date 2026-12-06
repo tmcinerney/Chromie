@@ -15,7 +15,7 @@ jobs:
   build:
     name: Build, Sign & Package (macOS)
     if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'dependabot/')
-    runs-on: macos-15
+    runs-on: macos-26
     environment: release
     permissions:
       contents: read

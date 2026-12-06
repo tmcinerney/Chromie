@@ -81,15 +81,7 @@ struct MarkdownBlocksView: View {
                     .cornerRadius(6)
 
                 case .code(let codeText, _):
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(codeText)
-                            .font(codeFont)
-                            .foregroundColor(Color(red: 0.72, green: 0.92, blue: 1.0))
-                            .textSelection(.enabled)
-                            .padding(8)
-                    }
-                    .background(Color.black.opacity(0.35))
-                    .cornerRadius(6)
+                    CodeBlockView(code: codeText, font: codeFont)
 
                 case .image(let alt, let url, _):
                     AsyncImage(url: url) { phase in
@@ -112,6 +104,7 @@ struct MarkdownBlocksView: View {
                             EmptyView()
                         }
                     }
+
 
                 case .paragraph(let content, _):
                     InlineRichText(raw: content, fontScale: fontScale, onWay: onWay)
@@ -152,8 +145,31 @@ struct MarkdownBlocksView: View {
             text = out
         }
 
-        // 0) Protect inline code spans from coordinate rewriting.
-        hold(inlineCodeRegex) { m, ns in ns.substring(with: m.range) }
+        // 0) Turn coordinate-only inline code spans like `(56.0, 73.9)` into waypoint pills,
+        //    and protect all other inline code spans (e.g. `/rl`, `Chromie.lua`) from rewriting.
+        hold(inlineCodeRegex) { m, ns in
+            let span = ns.substring(with: m.range)
+            let inner = span.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+                .trimmingCharacters(in: .whitespaces)
+            let innerNS = inner as NSString
+            if let pm = parenCoordRegex?.firstMatch(in: inner, range: NSRange(location: 0, length: innerNS.length)),
+               pm.range.location == 0 && pm.range.length == innerNS.length {
+                let xs = innerNS.substring(with: pm.range(at: 1))
+                let ys = innerNS.substring(with: pm.range(at: 2))
+                if let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 {
+                    return "[\(xs), \(ys)](chromie-way:\(xs),\(ys))"
+                }
+            }
+            if let bm = bareRegex.firstMatch(in: inner, range: NSRange(location: 0, length: innerNS.length)),
+               bm.range.location == 0 && bm.range.length == innerNS.length {
+                let xs = innerNS.substring(with: bm.range(at: 1))
+                let ys = innerNS.substring(with: bm.range(at: 2))
+                if let xv = Double(xs), let yv = Double(ys), xv > 0, xv <= 100, yv > 0, yv <= 100 {
+                    return "[\(xs), \(ys)](chromie-way:\(xs),\(ys))"
+                }
+            }
+            return span
+        }
 
         // 1) "(36, 44)" → sentinel so the bare pass can't re-link it.
         hold(parenCoordRegex) { m, ns in
@@ -330,6 +346,47 @@ struct MarkdownBlocksView: View {
         guard let url = URL(string: urlStr),
               url.scheme?.lowercased() == "https" else { return nil }
         return (alt, url)
+    }
+}
+
+private struct CodeBlockView: View {
+    let code: String
+    let font: Font
+    @ViewState private var copied = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(font)
+                    .foregroundColor(Color(red: 0.72, green: 0.92, blue: 1.0))
+                    .textSelection(.enabled)
+                    .padding(.vertical, 8)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 34)
+            }
+
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code, forType: .string)
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    copied = false
+                }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.caption2)
+                    .foregroundColor(copied ? .green : .white.opacity(0.65))
+                    .padding(5)
+                    .background(Color.black.opacity(0.55))
+                    .cornerRadius(5)
+            }
+            .buttonStyle(.plain)
+            .padding(5)
+            .help("Copy code block")
+        }
+        .background(Color.black.opacity(0.35))
+        .cornerRadius(6)
     }
 }
 

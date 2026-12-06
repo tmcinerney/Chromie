@@ -12,12 +12,16 @@ function ns.GetChromieChatFrame(createIfMissing)
         end
     end
     if createIfMissing and FCF_OpenNewWindow and not InCombatLockdown() then
-        local frame = FCF_OpenNewWindow("Chromie")
+        local frame = FCF_OpenNewWindow("Chromie", true)
         if frame then
-            if ChatFrame_RemoveAllMessageGroups then
+            if frame.RemoveAllMessageGroups then
+                pcall(frame.RemoveAllMessageGroups, frame)
+            elseif ChatFrame_RemoveAllMessageGroups then
                 pcall(ChatFrame_RemoveAllMessageGroups, frame)
             end
-            if ChatFrame_RemoveAllChannels then
+            if frame.RemoveAllChannels then
+                pcall(frame.RemoveAllChannels, frame)
+            elseif ChatFrame_RemoveAllChannels then
                 pcall(ChatFrame_RemoveAllChannels, frame)
             end
             return frame
@@ -48,7 +52,7 @@ SlashCmdList["CHROMIE"] = function(msg)
     local tab = ns.GetChromieChatFrame(false)
     local tabName = tab and "Chromie" or "missing (will create on next question)"
     if tab == DEFAULT_CHAT_FRAME then tabName = "missing (falling back to default frame)" end
-    ns.Print("Addon v0.1.33 | tab: " .. tabName)
+    ns.Print("Addon v0.1.36 | tab: " .. tabName)
     ns.Print("SavedVariables: WTF/Account/<account>/SavedVariables/Chromie.lua")
     ns.Print("Live questions: enable Screen Recording for Chromie on macOS.")
     local ask = ChromieDB and ChromieDB.lastAsk

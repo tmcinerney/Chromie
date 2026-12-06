@@ -61,12 +61,35 @@ struct GoldProminentButtonStyle: ButtonStyle {
     }
 }
 
+struct GoldTestButton: View {
+    let title: String
+    let isTesting: Bool
+    var isDisabled: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Text(title)
+                    .opacity(isTesting ? 0 : 1)
+                if isTesting {
+                    ProgressView()
+                        .scaleEffect(0.5)
+                        .environment(\.colorScheme, .light)
+                }
+            }
+            .frame(minWidth: 52)
+        }
+        .buttonStyle(GoldProminentButtonStyle())
+        .disabled(isTesting || isDisabled)
+    }
+}
 
 /// Secondary action: same metrics as the gold primary so button rows line up.
 struct ChromeSecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.caption.weight(.semibold))
+            .font(.caption.weight(.medium))
             .foregroundColor(.white.opacity(0.85))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
