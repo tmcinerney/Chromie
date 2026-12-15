@@ -3,3 +3,10 @@
 build/
 app/.build/
 *.xcuserstate
+.env
+.env.*
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
