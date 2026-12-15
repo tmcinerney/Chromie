@@ -157,6 +157,7 @@ local function SendAsk(rawQuestion)
     end
 
     local name = UnitName("player") or "Player"
+    local realm = GetRealmName() or ""
     local level = UnitLevel("player") or 0
     local class, classFile = UnitClass("player")
     local race = select(1, UnitRace("player")) or "Unknown"
@@ -178,6 +179,7 @@ local function SendAsk(rawQuestion)
         end
     end
     local header = string.format("[ChromieAsk] %s :: L%d %s %s %s (%s) :: %s @ %s%s", name, level, faction, race, class or "Unknown", classFile or "WARRIOR", loc, coords, targetInfo)
+    header = header .. " :: Realm: " .. realm
     local qPart = " :: Q: " .. question
 
     local remaining = 250 - #header - #qPart - 12
@@ -199,10 +201,6 @@ local function SendAsk(rawQuestion)
     ns.Print("Sent to Chromie.")
 end
 
-local PRESETS = {
-    { cmd = "/next", key = "CHROMIENEXT" },
-    { cmd = "/dun",  key = "CHROMIEDUN" },
-}
 
 local function SafeSendAsk(msg)
     local ok, err = pcall(SendAsk, msg)
@@ -214,26 +212,20 @@ end
 SLASH_CHROMIEASK1 = "/ask"
 SlashCmdList["CHROMIEASK"] = SafeSendAsk
 
-for _, preset in ipairs(PRESETS) do
-    _G["SLASH_" .. preset.key .. "1"] = preset.cmd
-    SlashCmdList[preset.key] = function(msg)
-        local suffix = (msg and msg ~= "") and (" " .. msg) or ""
-        SafeSendAsk(preset.cmd .. suffix)
-    end
-end
 local lastSyncSignature = ""
 local function EmitSyncSnapshot(pendingAppendOut)
     local name = UnitName("player") or "Player"
+    local realm = GetRealmName() or ""
     local level = UnitLevel("player") or 0
     local zone = GetRealZoneText() or GetZoneText() or "Unknown"
     local x, y = ns.GetPlayerCoords()
     local coords = (x and y) and string.format("%.1f,%.1f", x, y) or "?"
-    local header = string.format("[ChromieSync] %s :: L%d :: %s @ %s", name, level, zone, coords)
+    local header = string.format("[ChromieSync] %s :: L%d :: Realm: %s :: %s @ %s", name, level, realm, zone, coords)
     header = string.gsub(header, "|", "/")
 
     local fullQuests = GetActiveQuestsSummary and GetActiveQuestsSummary(420) or ""
     fullQuests = string.gsub(fullQuests, "|", "/")
-    local signature = string.format("%s|%d|%s|%s", name, level, zone, fullQuests)
+    local signature = string.format("%s|%s|%d|%s|%s", name, realm, level, zone, fullQuests)
     if signature == lastSyncSignature then
         return
     end
@@ -349,8 +341,9 @@ local function IsWoWSlashCommand(text)
     local _, _, cmd = string.find(text, "^%s*(/%S+)")
     if not cmd then return false end
     local lower = string.lower(cmd)
-    if _G.hash_SlashCmdList and _G.hash_SlashCmdList[lower] then return true end
-    if _G.hash_EmoteTokenList and _G.hash_EmoteTokenList[string.sub(lower, 2)] then return true end
+    local upper = string.upper(cmd)
+    if _G.hash_SlashCmdList and (_G.hash_SlashCmdList[lower] or _G.hash_SlashCmdList[upper]) then return true end
+    if _G.hash_EmoteTokenList and (_G.hash_EmoteTokenList[string.sub(lower, 2)] or _G.hash_EmoteTokenList[string.sub(upper, 2)] or _G.hash_EmoteTokenList[upper]) then return true end
     for k, _ in pairs(_G.SlashCmdList or {}) do
         local i = 1
         while _G["SLASH_" .. k .. i] do
@@ -359,6 +352,25 @@ local function IsWoWSlashCommand(text)
         end
     end
     return false
+end
+
+local function RegisterCustomCommands()
+    for i, command in ipairs(ns.customCommands or {}) do
+        local commandName = command
+        if not IsWoWSlashCommand(command) then
+            local key = "CHROMIE_CUSTOM_" .. i
+            _G["SLASH_" .. key .. "1"] = command
+            SlashCmdList[key] = function(msg)
+                local suffix = (msg and msg ~= "") and (" " .. msg) or ""
+                SafeSendAsk(commandName .. suffix)
+            end
+            if _G.hash_SlashCmdList then
+                _G.hash_SlashCmdList[string.upper(commandName)] = SlashCmdList[key]
+            end
+        else
+            ns.Print("Skipped " .. command .. ": already registered by WoW or another addon.")
+        end
+    end
 end
 
 local function TryInterceptChromieChat(editBox, fromPreSendEvent)
@@ -440,12 +452,13 @@ local function InstallChatInputHook()
 end
 
 function Companion.OnLogin()
+    RegisterCustomCommands()
     SaveCharacterSnapshot()
     pcall(AddChatMenuEntries)
     ns.GetChromieChatFrame(true)
     pcall(InstallChatInputHook)
     if ns.chatInputHooked then
-        ns.Print("Chat input ready. Type here to ask, or /ask, /next, /dun.")
+        ns.Print("Chat input ready. Type here to ask, or use /ask.")
     end
 end
 

@@ -32,7 +32,7 @@ enum LiveCallState: Equatable {
 
 /// Real-time bidirectional voice session supporting both:
 /// 1) Direct Google Gemini Live (`BidiGenerateContent`, 16 kHz in / 24 kHz out)
-/// 2) OpenAI / Bifrost Realtime gateways (`/realtime?model=...`, 24 kHz in / 24 kHz out)
+/// 2) OpenAI-compatible Realtime endpoints (`/realtime?model=...`, 24 kHz in / 24 kHz out)
 /// Uses one AVAudioEngine for mic + speaker so macOS Voice Processing AEC applies.
 @MainActor
 final class LiveVoiceSession: ObservableObject {
@@ -60,6 +60,7 @@ final class LiveVoiceSession: ObservableObject {
     private var bargeInVoicedCount = 0
     private var bargeInQuietCount = 0
     private var isDucked = false
+    private var isModelTurnActive = false
 
     func start(
         config: CompanionConfig,
@@ -105,9 +106,17 @@ final class LiveVoiceSession: ObservableObject {
         let wsURL: URL
         do {
             if bidi {
-                let raw = baseRaw.hasPrefix("ws") ? baseRaw : TTSProvider.realtime.defaultBaseURL
-                guard let url = URL(string: raw) else {
-                    throw LLMError.invalidURL(raw)
+                guard var components = URLComponents(string: baseRaw) else {
+                    throw LLMError.invalidURL(baseRaw)
+                }
+                switch components.scheme?.lowercased() {
+                case "https": components.scheme = "wss"
+                case "http": components.scheme = "ws"
+                case "wss", "ws": break
+                default: throw LLMError.invalidURL(baseRaw)
+                }
+                guard let url = components.url, url.host != nil else {
+                    throw LLMError.invalidURL(baseRaw)
                 }
                 wsURL = url
             } else {
@@ -150,6 +159,7 @@ final class LiveVoiceSession: ObservableObject {
                     voice: voice,
                     localeCode: config.ttsAccent.localeCode,
                     instruction: instruction,
+                    echoGuard: config.liveEchoGuard,
                     integrations: integrations
                 )
             } else {
@@ -177,6 +187,7 @@ final class LiveVoiceSession: ObservableObject {
         sendQueue.removeAll()
         isSendingAudio = false
         stopAudioEngine()
+        isModelTurnActive = false
         state = .idle
     }
 
@@ -194,6 +205,7 @@ final class LiveVoiceSession: ObservableObject {
     func interruptSpeech() {
         flushPlayback()
         speakerEchoSuppressUntil = .distantPast
+        isModelTurnActive = false
         bargeInVoicedCount = 0
         bargeInQuietCount = 0
         isDucked = false
@@ -298,6 +310,10 @@ final class LiveVoiceSession: ObservableObject {
             ? ""
             : "\nAccent & dialect (strict): Speak with an authentic \(config.ttsAccent.label) (\(config.ttsAccent.localeCode)) accent, pronunciation, and natural British/regional phrasing — never slip into an American accent."
         let spokenLang = config.sttLanguage.isEmpty ? "en-US" : config.sttLanguage
+        let personaName = config.companionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dragonCue = (personaName.isEmpty || personaName.lowercased() == "chromie")
+            ? "\n- Embody Chronormu of the Bronze Dragonflight: an ancient bronze dragon wearing a mortal guise. Speak with resonant, unhurried draconic poise — watchful over the timelines, warmly amused by mortal hurry, weaving light temporal/draconic phrasing naturally without bloated monologue."
+            : ""
         let ctxBlock = sessionContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ""
             : "\n\nRecent conversation in this chat:\n\(sessionContext)"
@@ -305,9 +321,9 @@ final class LiveVoiceSession: ObservableObject {
         \(LLMClient.systemPrompt(for: config, character: character, isWoWRunning: isWoWRunning))
 
         Live Voice Mode:\(styleLine)\(accentLine)
-        - You are in a real-time, two-way spoken conversation with the player.
-        - Always listen for and respond in \(spokenLang) unless the player clearly switches languages; ignore faint background noise, breathing, or silence.
-        - Keep replies natural, direct, and concise (2–4 spoken sentences) so they sound good aloud; avoid raw Markdown, tables, or unpronounceable symbols.
+        - You are in a real-time, two-way spoken conversation with the player.\(dragonCue)
+        - Always listen, speak, and transcribe strictly in English (\(spokenLang), Latin alphabet only — never output Cyrillic or non-English script words); ignore faint background noise, breathing, or silence.
+        - Finish every sentence cleanly in 2–4 concise spoken sentences; avoid raw Markdown, tables, or unpronounceable symbols.
         - When asked about WoW Forever quests, NPCs, items, or memory, call your function tools first instead of guessing.\(ctxBlock)
         """
     }
@@ -318,6 +334,7 @@ final class LiveVoiceSession: ObservableObject {
         voice: String,
         localeCode: String,
         instruction: String,
+        echoGuard: Bool,
         integrations: [any LocalIntegration]
     ) async throws {
         var speechConfig: [String: Any] = [:]
@@ -327,7 +344,10 @@ final class LiveVoiceSession: ObservableObject {
         if !localeCode.isEmpty {
             speechConfig["languageCode"] = localeCode
         }
-        var generationConfig: [String: Any] = ["responseModalities": ["AUDIO"]]
+        var generationConfig: [String: Any] = [
+            "responseModalities": ["AUDIO"],
+            "maxOutputTokens": 1024,
+        ]
         if !speechConfig.isEmpty {
             generationConfig["speechConfig"] = speechConfig
         }
@@ -335,6 +355,15 @@ final class LiveVoiceSession: ObservableObject {
         var setup: [String: Any] = [
             "model": cleanModel.hasPrefix("models/") ? cleanModel : "models/\(cleanModel)",
             "generationConfig": generationConfig,
+            "realtimeInputConfig": [
+                "automaticActivityDetection": [
+                    "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+                    "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
+                    "prefixPaddingMs": 180,
+                    "silenceDurationMs": 900,
+                ],
+                "activityHandling": echoGuard ? "NO_INTERRUPTION" : "START_OF_ACTIVITY_INTERRUPTS",
+            ],
             "systemInstruction": ["parts": [["text": instruction]]],
             "inputAudioTranscription": [:],
             "outputAudioTranscription": [:],
@@ -454,14 +483,9 @@ final class LiveVoiceSession: ObservableObject {
             }
             return
         }
-        if let err = event["error"] as? [String: Any],
-           let msg = err["message"] as? String {
-            fail(msg)
-            return
-        }
-
         if let toolCall = event["toolCall"] as? [String: Any],
            let calls = toolCall["functionCalls"] as? [[String: Any]] {
+            isModelTurnActive = true
             await handleGeminiToolCalls(calls, socket: socket)
             return
         }
@@ -469,13 +493,12 @@ final class LiveVoiceSession: ObservableObject {
         guard let sc = event["serverContent"] as? [String: Any] else { return }
 
         if (sc["interrupted"] as? Bool) == true {
+            isModelTurnActive = false
             if !(activeConfig?.liveEchoGuard == true && (playback.pendingCount > 0 || Date() < speakerEchoSuppressUntil)) {
                 flushPlayback()
                 state = .listening
             }
         }
-
-
 
         if let inputTx = sc["inputTranscription"] as? [String: Any],
            let text = inputTx["text"] as? String, !text.isEmpty {
@@ -484,11 +507,13 @@ final class LiveVoiceSession: ObservableObject {
 
         if let outputTx = sc["outputTranscription"] as? [String: Any],
            let text = outputTx["text"] as? String, !text.isEmpty {
+            isModelTurnActive = true
             onModelTranscript?(text)
         }
 
         if let mt = sc["modelTurn"] as? [String: Any],
            let parts = mt["parts"] as? [[String: Any]] {
+            isModelTurnActive = true
             for part in parts {
                 if let inline = part["inlineData"] as? [String: Any],
                    let b64 = inline["data"] as? String,
@@ -498,7 +523,12 @@ final class LiveVoiceSession: ObservableObject {
             }
         }
 
+        if (sc["generationComplete"] as? Bool) == true {
+            isModelTurnActive = false
+        }
+
         if (sc["turnComplete"] as? Bool) == true {
+            isModelTurnActive = false
             onTurnComplete?()
         }
     }
@@ -646,7 +676,7 @@ final class LiveVoiceSession: ObservableObject {
             let rms = Self.computeRMS(mono)
             Task { @MainActor [weak self] in
                 guard let self, self.ws === socket, !self.isMuted else { return }
-                let speaking = self.playback.pendingCount > 0 || Date() < self.speakerEchoSuppressUntil
+                let speaking = self.isModelTurnActive || self.playback.pendingCount > 0 || Date() < self.speakerEchoSuppressUntil
                 if speaking {
                     self.bargeInRingBuffer.append(pcm)
                     if self.bargeInRingBuffer.count > 28 {
@@ -914,6 +944,15 @@ final class LiveVoiceSession: ObservableObject {
         if let d = event["delta"] as? String { extra = " delta=\(d.prefix(80))" }
         else if let t = event["transcript"] as? String { extra = " transcript=\(t.prefix(80))" }
         else if let err = event["error"] as? [String: Any] { extra = " err=\(err["message"] ?? "")" }
+        else if let sc = event["serverContent"] as? [String: Any] {
+            var flags: [String] = []
+            if (sc["interrupted"] as? Bool) == true { flags.append("interrupted") }
+            if (sc["generationComplete"] as? Bool) == true { flags.append("genDone") }
+            if (sc["turnComplete"] as? Bool) == true { flags.append("turnDone") }
+            if let ot = sc["outputTranscription"] as? [String: Any], let t = ot["text"] as? String { flags.append("out=\"\(t.prefix(40))\"") }
+            if let it = sc["inputTranscription"] as? [String: Any], let t = it["text"] as? String { flags.append("in=\"\(t.prefix(40))\"") }
+            if !flags.isEmpty { extra = " sc=[" + flags.joined(separator: " ") + "]" }
+        }
         let line = "[\(ISO8601DateFormatter().string(from: Date()))] type=\(type)\(extra)\n"
         guard let bytes = line.data(using: .utf8) else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

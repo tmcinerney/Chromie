@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let root = URL(fileURLWithPath: CommandLine.arguments[flag + 1]).standardizedFileURL
             let client = WoWClient(id: root.path, root: root)
             do {
-                let version = try AddonInstaller.install(client)
+                let version = try AddonInstaller.install(client, customCommands: CompanionConfig.load().customCommands)
                 let enabled = (try? AddonInstaller.enableForAllCharacters(client)) ?? 0
                 print("installed Chromie \(version) into \(client.addonURL.path); enabled files: \(enabled)")
                 exit(0)

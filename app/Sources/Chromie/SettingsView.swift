@@ -227,7 +227,7 @@ private struct URLPresetRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
                 Spacer()
-                ForEach(presets, id: \.label) { preset in
+                ForEach(presets.filter { !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }, id: \.label) { preset in
                     Button(preset.label) {
                         url = preset.url
                     }
@@ -340,6 +340,7 @@ struct SettingsView: View {
     @ViewState private var showLiveVoices: Bool = false
     @ViewState private var newCommandName: String = ""
     @ViewState private var newCommandPrompt: String = ""
+    @ViewState private var newCommandParameters: String = ""
 
     private func openPrivacyPane(_ anchor: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
@@ -450,9 +451,18 @@ struct SettingsView: View {
                 .tint(Chrome.gold)
             }
             .onAppear {
-                state.refreshAudioInputDevices()
-                cachedSystemVoices = SystemTTSEngine.availableEnglishVoices()
-                cachedBundledVersion = AddonInstaller.bundledVersion()
+                if state.audioInputDevices.isEmpty {
+                    state.refreshAudioInputDevices()
+                }
+                if cachedBundledVersion == nil {
+                    cachedBundledVersion = AddonInstaller.bundledVersion()
+                }
+                if cachedSystemVoices.isEmpty {
+                    Task.detached(priority: .utility) {
+                        let voices = SystemTTSEngine.availableEnglishVoices()
+                        await MainActor.run { cachedSystemVoices = voices }
+                    }
+                }
                 state.refreshLocalSpeechModels()
             }
             .confirmationDialog(
@@ -624,6 +634,13 @@ struct SettingsView: View {
                                 text: "Describes how Chromie should sound when speaking aloud (used by conversational rewrites, Read Aloud, and Live Conversation).",
                                 state: state
                             )
+                            Spacer()
+                            Button("Bronze Dragon") {
+                                state.config.ttsStyle = "Speak with the resonant, unhurried gravitas of an ancient Bronze Dragon — deep chest warmth, subtle smoky rasp, lightly amused at mortal haste, commanding yet helpful."
+                            }
+                            .font(.caption2)
+                            .buttonStyle(.plain)
+                            .foregroundColor(Chrome.gold)
                         }
                         TextField("Optional, e.g. calm and dryly amused", text: $state.config.ttsStyle, axis: .vertical)
                             .textFieldStyle(.plain)
@@ -642,10 +659,23 @@ struct SettingsView: View {
         SettingsSection(
             title: "Slash Commands",
             helpID: "slashCommands",
-            helpText: "Type / in the overlay (or /ask in WoW) to trigger built-in or custom prompts. Use {{args}} to insert trailing text.",
+            helpText: "Type / in the overlay or in WoW to trigger custom prompts. After changing commands, use /reload in WoW. Existing WoW and addon commands take priority over conflicting custom commands. Declare parameter names in order and use {{name}} in the prompt. The last parameter takes the remaining words; missing values are empty. {{args}} inserts all trailing text.",
             helpState: state
         ) {
-            Text("Action commands: /new, /rename <title>, /compact, /snap, /style <mode>, /clear, /help")
+            Text("Define parameters in order, for example: /remind · duration action · Remind me in {{duration}} to {{action}}. The final parameter receives the remaining words. Use {{args}} for the entire argument text.")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("After changing commands, use /reload in WoW. Existing WoW and addon commands take priority over conflicting custom commands.")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+            if let notice = state.addonNotice {
+                Text(notice)
+                    .font(.caption2)
+                    .foregroundColor(notice.lowercased().contains("failed") ? .orange : Chrome.arcane)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text("Action commands: /\u{2060}new, /\u{2060}rename <title>, /\u{2060}compact, /\u{2060}snap, /\u{2060}style <mode>, /\u{2060}clear, /\u{2060}help")
                 .font(.caption2)
                 .foregroundColor(.white.opacity(0.55))
@@ -653,10 +683,10 @@ struct SettingsView: View {
 
             ForEach(state.config.customCommands) { item in
                 HStack(alignment: .top, spacing: 6) {
-                    Text(item.normalizedCommand)
+                    Text(item.usage)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundColor(Chrome.gold)
-                        .frame(width: 84, alignment: .leading)
+                        .frame(minWidth: 84, alignment: .leading)
                     Text(item.prompt)
                         .font(.caption2)
                         .foregroundColor(.white.opacity(0.75))
@@ -665,6 +695,7 @@ struct SettingsView: View {
                     Button {
                         newCommandName = item.normalizedCommand
                         newCommandPrompt = item.prompt
+                        newCommandParameters = item.parameters.joined(separator: " ")
                     } label: {
                         Image(systemName: "pencil")
                             .font(.caption2)
@@ -685,32 +716,39 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                let parameterNames = newCommandParameters.split { $0.isWhitespace || $0 == "," }.map(String.init)
+                let validParameters = CustomSlashCommand.validParameters(parameterNames)
+                let draft = CustomSlashCommand(command: newCommandName, prompt: newCommandPrompt, parameters: parameterNames)
+                let draftCmd = draft.normalizedCommand
+                let isEditing = state.config.customCommands.contains { $0.normalizedCommand == draftCmd }
                 HStack(spacing: 6) {
                     TextField("/command", text: $newCommandName)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 84)
-                    TextField("Prompt (optional {{args}})", text: $newCommandPrompt)
+                    TextField("Parameters (e.g. duration action)", text: $newCommandParameters)
                         .textFieldStyle(.roundedBorder)
-                    let draftCmd = CustomSlashCommand(command: newCommandName, prompt: newCommandPrompt).normalizedCommand
-                    let isEditing = state.config.customCommands.contains { $0.normalizedCommand == draftCmd }
+                    TextField("Prompt ({{name}}, {{args}})", text: $newCommandPrompt)
+                        .textFieldStyle(.roundedBorder)
                     Button(isEditing ? "Save" : "Add") {
-                        let draft = CustomSlashCommand(command: newCommandName, prompt: newCommandPrompt)
-                        let cmd = draft.normalizedCommand
                         let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cmd.isEmpty, !prompt.isEmpty else { return }
-                        if let idx = state.config.customCommands.firstIndex(where: { $0.normalizedCommand == cmd }) {
+                        guard !draftCmd.isEmpty, !prompt.isEmpty, validParameters else { return }
+                        if let idx = state.config.customCommands.firstIndex(where: { $0.normalizedCommand == draftCmd }) {
                             state.config.customCommands[idx].prompt = prompt
+                            state.config.customCommands[idx].parameters = parameterNames
                         } else {
-                            state.config.customCommands.append(CustomSlashCommand(command: cmd, prompt: prompt))
+                            state.config.customCommands.append(CustomSlashCommand(command: draftCmd, prompt: prompt, parameters: parameterNames))
                         }
                         newCommandName = ""
                         newCommandPrompt = ""
+                        newCommandParameters = ""
                     }
                     .buttonStyle(ChromeSecondaryButtonStyle())
-                    .disabled(
-                        draftCmd.isEmpty
-                            || newCommandPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
+                    .disabled(draftCmd.isEmpty || newCommandPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !validParameters)
+                }
+                if !validParameters {
+                    Text("Parameter names must be unique, start with a letter or underscore, and contain only letters, numbers, or underscores. “args” is reserved.")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
                 }
                 HStack {
                     Spacer()
@@ -810,7 +848,7 @@ struct SettingsView: View {
                                         .font(.callout)
                                     InfoHelpBadge(
                                         id: "toolBridge",
-                                        text: "Controls how server-requested tool calls (like web search) are executed. Auto uses Bifrost's /mcp/tool/execute and falls back cleanly on other OpenAI-compatible gateways.",
+                                        text: "Controls execution of tool calls not handled by local integrations. Auto tries Bifrost's /mcp/tool/execute endpoint and reports unavailable on HTTP 404 or 405; other errors are reported to the model. Disable the bridge if your endpoint does not support it.",
                                         state: state
                                     )
                                 }
@@ -824,6 +862,15 @@ struct SettingsView: View {
                                 .frame(width: Chrome.pickerWidth, alignment: .trailing)
                             }
                             .padding(.top, 4)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Embedding model (optional)")
+                                    .font(.caption.weight(.semibold))
+                                TextField("On-device search", text: $state.config.embeddingModel)
+                                    .textFieldStyle(.roundedBorder)
+                                Text("When set, chat history and memory are sent to this AI endpoint for semantic search.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                         }
 
@@ -1084,7 +1131,7 @@ struct SettingsView: View {
                                 url: $state.config.ttsBaseURL,
                                 presets: [
                                     ("OpenAI", "https://api.openai.com/v1"),
-                                    ("AI Gateway", state.config.customBaseURL),
+                                    ("Custom AI URL", state.config.customBaseURL),
                                 ]
                             )
                         } else if state.config.ttsProvider == .realtime {
@@ -1094,8 +1141,7 @@ struct SettingsView: View {
                                 url: $state.config.ttsBaseURL,
                                 presets: [
                                     ("Gemini Live", TTSProvider.realtime.defaultBaseURL),
-                                    ("Bifrost Native", "wss://bifrost.trav.cloud/genai/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"),
-                                    ("AI Gateway", state.config.customBaseURL),
+                                    ("Custom AI URL", state.config.customBaseURL),
                                 ]
                             )
                         }
@@ -1212,7 +1258,7 @@ struct SettingsView: View {
                 SettingsSection(
                     title: "Live Conversation",
                     helpID: "liveVoice",
-                    helpText: "All-in-one two-way voice call (replaces AI & Dictation while active; shares Persona, Character & Tools). Supports both Bifrost/OpenAI Realtime and direct Gemini Live.",
+                    helpText: "Two-way voice conversation using Gemini Live or an OpenAI-compatible Realtime endpoint. Uses its own connection settings and shares Persona, Character & Tools.",
                     helpState: state
                 ) {
                     Text("Two-way voice call — uses its own URL, key, and model while active.")
@@ -1229,8 +1275,7 @@ struct SettingsView: View {
                                 url: $state.config.liveBaseURL,
                                 presets: [
                                     ("Gemini Live", TTSProvider.realtime.defaultBaseURL),
-                                    ("Bifrost Native", "wss://bifrost.trav.cloud/genai/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"),
-                                    ("AI Gateway", state.config.customBaseURL),
+                                    ("Custom AI URL", state.config.customBaseURL),
                                 ]
                             )
                             VStack(alignment: .leading, spacing: 4) {
@@ -1467,7 +1512,7 @@ struct SettingsView: View {
                                                     url: $state.config.sttBaseURL,
                                                     presets: [
                                                         ("OpenAI", "https://api.openai.com/v1"),
-                                                        ("AI Gateway", state.config.customBaseURL),
+                                                        ("Custom AI URL", state.config.customBaseURL),
                                                     ]
                                                 )
                                             }

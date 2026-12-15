@@ -89,12 +89,22 @@ struct MemoryReviewInput: Encodable {
     let user: String
     let memory: String
     let turns: [Turn]
+    let characterKey: String?
 
-    init(sessions: [ChatSession]) throws {
+    enum CodingKeys: String, CodingKey { case user, memory, turns }
+
+    init(sessions: [ChatSession], character: CharacterProfile?) throws {
         user = try String(contentsOf: MemoryFiles.userURL, encoding: .utf8)
-        memory = try String(contentsOf: MemoryFiles.memoryURL, encoding: .utf8)
+        let key = character.flatMap { MemoryFiles.characterKey(for: $0) }
+        characterKey = key
+        if key != nil {
+            let url = try MemoryFiles.ensureCharacterMemory(for: character)
+            memory = try String(contentsOf: url, encoding: .utf8)
+        } else {
+            memory = ""
+        }
         turns = sessions.flatMap { chat in
-            chat.entries.filter { !$0.isLoading && $0.provider != "Error" }.suffix(8).map {
+            chat.entries.filter { key != nil && $0.characterKey == key && !$0.isLoading && $0.provider != "Error" }.suffix(8).map {
                 Turn(id: $0.id, chat: chat.title, question: String($0.question.prefix(800)), answer: String($0.answer.prefix(1200)))
             }
         }

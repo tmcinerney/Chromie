@@ -86,7 +86,7 @@ enum AddonInstaller {
     }
 
     @discardableResult
-    static func install(_ client: WoWClient) throws -> String {
+    static func install(_ client: WoWClient, customCommands: [CustomSlashCommand]) throws -> String {
         guard let source = bundledAddonURL else { throw InstallerError.addonNotBundled }
         let fm = FileManager.default
         try fm.createDirectory(at: client.addonsURL, withIntermediateDirectories: true)
@@ -108,7 +108,28 @@ enum AddonInstaller {
         } else {
             try fm.copyItem(at: source, to: dest)
         }
+        try syncCustomCommands(customCommands, to: client)
         return version(inAddon: dest) ?? "unknown"
+    }
+
+    /// Returns true when the data changed and a WoW reload is needed.
+    @discardableResult
+    static func syncCustomCommands(_ commands: [CustomSlashCommand], to client: WoWClient) throws -> Bool {
+        let toc = client.addonURL.appendingPathComponent("\(addonName).toc")
+        let manifest = try String(contentsOf: toc, encoding: .utf8)
+        guard manifest.contains("CustomCommands.lua") else {
+            throw InstallerError.customCommandsRequireUpdate
+        }
+        var seen = Set<String>()
+        let names = commands.map(\.normalizedCommand).filter { !$0.isEmpty && seen.insert($0).inserted }
+        let entries = names.map { name in
+            "    \"" + name.utf8.map { String(format: "\\%03d", $0) }.joined() + "\","
+        }.joined(separator: "\n")
+        let content = "local _, ns = ...\nns.customCommands = {\n" + entries + "\n}\n"
+        let destination = client.addonURL.appendingPathComponent("CustomCommands.lua")
+        if (try? String(contentsOf: destination, encoding: .utf8)) == content { return false }
+        try content.write(to: destination, atomically: true, encoding: .utf8)
+        return true
     }
 
     @discardableResult
@@ -201,9 +222,11 @@ enum AddonInstaller {
 
 enum InstallerError: LocalizedError {
     case addonNotBundled
+    case customCommandsRequireUpdate
     var errorDescription: String? {
         switch self {
         case .addonNotBundled: return "This build does not contain the Chromie addon resource."
+        case .customCommandsRequireUpdate: return "Reinstall the Chromie addon to enable custom command sync."
         }
     }
 }

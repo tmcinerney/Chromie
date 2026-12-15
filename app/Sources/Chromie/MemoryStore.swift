@@ -10,6 +10,7 @@ struct CharacterProfile: Codable, Equatable {
     var faction: String = ""
     var zone: String = ""
     var quests: String? = nil
+    var realm: String? = nil
 
     var classColor: Color {
         switch classFile.uppercased() {
@@ -125,6 +126,7 @@ struct QAEntry: Identifiable, Codable {
     var answer: String = "Thinking..."
     var spokenAnswer: String? = nil
     var isLoading: Bool = true
+    var characterKey: String? = nil
     var timestamp: Date = Date()
 }
 
@@ -135,6 +137,7 @@ struct ChatSession: Identifiable, Codable {
     var entries: [QAEntry] = []
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
+    var summaryCharacterKey: String? = nil
 }
 
 struct PersistedMemory: Codable {
@@ -261,9 +264,9 @@ enum MemoryStore {
                     guard fm.fileExists(atPath: charDir.path, isDirectory: &charIsDir), charIsDir.boolValue else { continue }
                     let rawName = charDir.lastPathComponent
                     if rawName.hasPrefix(".") { continue }
-                    let cleanName = rawName.components(separatedBy: "-").first ?? rawName
                     let modDate = (try? charDir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
-                    results.append((modDate, CharacterProfile(name: cleanName, level: 0)))
+                    let cleanName = rawName.components(separatedBy: "-").first ?? rawName
+                    results.append((modDate, CharacterProfile(name: cleanName, level: 0, realm: realm.lastPathComponent)))
                 }
             }
         }
@@ -379,10 +382,11 @@ enum MemoryStore {
                 classFile: extractLuaString("classFile", from: charTable) ?? "WARRIOR",
                 faction: extractLuaString("faction", from: charTable) ?? "",
                 zone: extractLuaString("zone", from: charTable) ?? "",
-                quests: extractLuaString("quests", from: charTable)
+                quests: extractLuaString("quests", from: charTable),
+                realm: extractLuaString("realm", from: charTable)
             )
         }
-        return listCharactersFromWTF(wowRoot: wowRoot).first
+        return nil
     }
 
     static func loadLastAskFromWTF(wowRoot: URL) -> (time: String, payload: String, quests: String)? {

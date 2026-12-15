@@ -96,11 +96,14 @@ Chromie keeps a plain-Markdown memory next to its JSON session log (`~/Library/A
 
 ```
 USER.md        preferences and tone (capped ~1.4k chars, injected every session)
-MEMORY.md      durable facts, addon quirks, decisions (capped ~2.2k chars)
-notes/         daily notes, appended as things are learned
+MEMORY.md      legacy shared memory, kept in place
+characters/    character-specific memory and reminders, keyed by name and realm
+notes/         shared notes
 ```
 
 Open **Settings → Memory** to search chats locally or open the memory folder. Chat history lives in the local JSON store, not in duplicate Markdown transcripts. Clearing or deleting a chat removes it from search; approved memories are separate.
+
+Chat search uses an in-memory, on-device index by default. For a custom OpenAI-compatible endpoint, setting an embedding model opts in to sending chat and memory excerpts to that endpoint. Older versions may have left a separate `history_embeddings.json` in the Chromie application-support folder; it is no longer used and can be deleted manually.
 
 **Review Memory** sends only the chosen recent text excerpts and curated memory to your configured chat provider after confirmation. It proposes additions, merges, and retirements. Review output is neither a chat nor a new memory until you approve a proposal.
 

@@ -10,6 +10,9 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         var isPolling = false
         var lastSeq: Int = -1
         var lastPayload: String = ""
+        var lastStatus: String = ""
+        var cachedWindow: SCWindow?
+        var windowFetchedAt: Date = .distantPast
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -29,7 +32,7 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         state.withLock { st in
             guard st.timer == nil else { return }
             let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-            source.schedule(deadline: .now() + 0.5, repeating: .milliseconds(300))
+            source.schedule(deadline: .now() + 0.5, repeating: .milliseconds(450))
             source.setEventHandler { [weak self] in
                 self?.triggerPoll()
             }
@@ -72,26 +75,56 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         }
     }
 
-    private func pollAsync() async {
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        } catch {
-            await MainActor.run { self.onStatus("Halted: \(error.localizedDescription)") }
-            if !CGPreflightScreenCaptureAccess() {
-                stop()
-            }
-            return
+    private func emitStatusIfChanged(_ status: String) async {
+        let changed = state.withLock { st -> Bool in
+            guard st.lastStatus != status else { return false }
+            st.lastStatus = status
+            return true
         }
-        guard let wowWindow = content.windows.first(where: { win in
-                  let isWoW = WoWProcess.matches(
-                      name: win.owningApplication?.applicationName,
-                      bundleID: win.owningApplication?.bundleIdentifier
-                  )
-                  return isWoW && win.windowLayer == 0 && win.frame.width > 300 && win.frame.height > 200
-              }) else {
-            await MainActor.run { self.onStatus("WoW window not visible") }
-            return
+        if changed {
+            await MainActor.run { self.onStatus(status) }
+        }
+    }
+
+    private func pollAsync() async {
+        let cached = state.withLock { st -> SCWindow? in
+            guard Date().timeIntervalSince(st.windowFetchedAt) < 3.0 else { return nil }
+            return st.cachedWindow
+        }
+
+        let wowWindow: SCWindow
+        if let cached {
+            wowWindow = cached
+        } else {
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            } catch {
+                await emitStatusIfChanged("Halted: \(error.localizedDescription)")
+                if !CGPreflightScreenCaptureAccess() {
+                    stop()
+                }
+                return
+            }
+            guard let found = content.windows.first(where: { win in
+                      let isWoW = WoWProcess.matches(
+                          name: win.owningApplication?.applicationName,
+                          bundleID: win.owningApplication?.bundleIdentifier
+                      )
+                      return isWoW && win.windowLayer == 0 && win.frame.width > 300 && win.frame.height > 200
+                  }) else {
+                state.withLock {
+                    $0.cachedWindow = nil
+                    $0.windowFetchedAt = .distantPast
+                }
+                await emitStatusIfChanged("WoW window not visible")
+                return
+            }
+            state.withLock {
+                $0.cachedWindow = found
+                $0.windowFetchedAt = Date()
+            }
+            wowWindow = found
         }
 
         let filter = SCContentFilter(desktopIndependentWindow: wowWindow)
@@ -105,7 +138,11 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         do {
             img = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         } catch {
-            await MainActor.run { self.onStatus("Halted: \(error.localizedDescription)") }
+            state.withLock {
+                $0.cachedWindow = nil
+                $0.windowFetchedAt = .distantPast
+            }
+            await emitStatusIfChanged("Halted: \(error.localizedDescription)")
             if !CGPreflightScreenCaptureAccess() {
                 stop()
             }
@@ -113,12 +150,12 @@ final class PixelBridgeWatcher: @unchecked Sendable {
         }
 
         guard let data = readRGBA(img) else {
-            await MainActor.run { self.onStatus("RGBA read failed") }
+            await emitStatusIfChanged("RGBA read failed")
             return
         }
 
         if let (seq, payload) = decode(rgba: data, width: img.width, height: img.height) {
-            await MainActor.run { self.onStatus("Decoded seq \(seq) (\(payload.count)b)") }
+            await emitStatusIfChanged("Decoded seq \(seq) (\(payload.count)b)")
             let changed = state.withLock { st -> Bool in
                 guard seq != st.lastSeq || payload != st.lastPayload else { return false }
                 st.lastSeq = seq
@@ -129,7 +166,7 @@ final class PixelBridgeWatcher: @unchecked Sendable {
                 await MainActor.run { self.onPayload(payload) }
             }
         } else {
-            await MainActor.run { self.onStatus("Watching \(img.width)x\(img.height)") }
+            await emitStatusIfChanged("Watching \(img.width)x\(img.height)")
         }
     }
 

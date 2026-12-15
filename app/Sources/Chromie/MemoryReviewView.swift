@@ -155,8 +155,11 @@ struct MemoryReviewView: View {
     private func run() {
         do {
             MemoryFiles.ensure()
-            let request = try MemoryReviewInput(sessions: reviewChats)
-            guard !request.turns.isEmpty else { return }
+            let request = try MemoryReviewInput(sessions: reviewChats, character: state.character)
+            guard !request.turns.isEmpty else {
+                notice = "No completed exchanges for the current character are available in the selected chats."
+                return
+            }
             let config = state.config
             running = true
             input = nil
@@ -187,7 +190,18 @@ struct MemoryReviewView: View {
 
     private func apply(_ proposal: MemoryProposal) {
         guard hasTurn(proposal.source) else { notice = "The source chat is no longer available."; return }
-        let url = proposal.target == .user ? MemoryFiles.userURL : MemoryFiles.memoryURL
+        let url: URL
+        if proposal.target == .user {
+            url = MemoryFiles.userURL
+        } else {
+            guard let key = input?.characterKey,
+                  key == MemoryFiles.characterKey(for: state.character),
+                  let characterURL = MemoryFiles.characterMemoryURL(for: state.character) else {
+                notice = "The character changed or has no name and realm. Review again for the current character."
+                return
+            }
+            url = characterURL
+        }
         do {
             let current = try String(contentsOf: url, encoding: .utf8)
             let revised = try proposal.revised(current)

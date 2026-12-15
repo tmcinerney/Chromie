@@ -44,16 +44,26 @@ protocol LocalIntegration: AnyObject {
 @MainActor
 final class IntegrationManager: ObservableObject {
     @Published private(set) var statuses: [String: IntegrationStatus] = [:]
+    let memory: MemoryIntegration
+    let reminders: ReminderIntegration
+    let history: ChatHistorySearchIntegration
     let integrations: [any LocalIntegration]
 
     init() {
+        let memory = MemoryIntegration()
+        let reminders = ReminderIntegration()
+        let history = ChatHistorySearchIntegration()
+        self.memory = memory
+        self.reminders = reminders
+        self.history = history
         let list: [any LocalIntegration] = [
             QuestieDBIntegration(),
             SavedVariablesIntegration(),
             WebSearchIntegration(),
-            MemoryIntegration(),
-            ChatHistorySearchIntegration(),
+            memory,
+            history,
             ScreenCaptureIntegration(),
+            reminders,
         ]
         self.integrations = list
         for item in list {
@@ -72,6 +82,26 @@ final class IntegrationManager: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: "integrationEnabled_\(id)")
         refresh(wowRoot: wowRoot)
     }
+    func snapshot(for character: CharacterProfile) -> [any LocalIntegration] {
+        let memoryCopy = MemoryIntegration()
+        memoryCopy.isEnabled = memory.isEnabled
+        memoryCopy.character = character
+        let reminderCopy = ReminderIntegration()
+        reminderCopy.isEnabled = reminders.isEnabled
+        reminderCopy.character = character
+        let historyCopy = ChatHistorySearchIntegration()
+        historyCopy.isEnabled = history.isEnabled
+        historyCopy.character = character
+        return integrations.map { item in
+            switch item.id {
+            case memory.id: return memoryCopy
+            case reminders.id: return reminderCopy
+            case history.id: return historyCopy
+            default: return item
+            }
+        }
+    }
+
 
     func refresh(wowRoot root: URL, force: Bool = false) {
         for item in integrations {
@@ -100,6 +130,7 @@ final class MemoryIntegration: LocalIntegration {
     let displayName = "Markdown memory"
     let summary = "Searches curated memory and notes, not private chat history."
     var isEnabled = true
+    @MainActor var character = CharacterProfile()
 
     func detectStatus(wowRoot: URL?) -> IntegrationStatus {
         isEnabled ? .ready("USER.md + MEMORY.md") : .disabled
@@ -169,19 +200,95 @@ final class MemoryIntegration: LocalIntegration {
         case "memory_search":
             let query = args["query"] as? String ?? ""
             let limit = args["limit"] as? Int ?? 8
-            return MemoryFiles.search(query, limit: max(1, min(limit, 20)))
+            let character = await MainActor.run { self.character }
+            return MemoryFiles.search(query, limit: max(1, min(limit, 20)), character: character)
         case "memory_update":
             let target = args["target"] as? String ?? "memory"
             let action = args["action"] as? String ?? "add"
             let content = args["content"] as? String
             let oldText = args["old_text"] as? String
+            let character = await MainActor.run { self.character }
             do {
-                return try MemoryFiles.update(target: target, action: action, content: content, oldText: oldText)
+                return try MemoryFiles.update(target: target, action: action, content: content, oldText: oldText, character: character)
             } catch {
                 return "Memory update failed: \(error.localizedDescription)"
             }
         default:
             return "Unsupported memory tool."
+        }
+    }
+}
+
+// MARK: - Reminders
+
+final class ReminderIntegration: LocalIntegration {
+    let id = "reminders"
+    let displayName = "Reminders"
+    let summary = "Keeps character or player reminders locally; they appear while Chromie is running."
+    var isEnabled = true
+    @MainActor var character = CharacterProfile()
+
+    func detectStatus(wowRoot: URL?) -> IntegrationStatus { isEnabled ? .ready("Local reminders") : .disabled }
+    func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
+        let status = detectStatus(wowRoot: wowRoot)
+        Task { @MainActor in onStatusChange(status) }
+    }
+    func toolSchemas() -> [[String: Any]] {
+        [[
+            "type": "function",
+            "function": [
+                "name": "reminders",
+                "description": "Create, list, complete, or remove reminders requested by the player, including reminders inferred from their instructions or memory. Do not claim a reminder was delivered while Chromie was closed. Conditions are ANDed; use manual when no trigger was specified. Character reminders require a synced character; global reminders apply to all characters.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "action": ["type": "string", "enum": ["add", "list", "complete", "remove"]],
+                        "text": ["type": "string", "description": "What to remember (add)."],
+                        "scope": ["type": "string", "enum": ["character", "global"], "description": "Default character; use global only when requested."],
+                        "level": ["type": "integer", "description": "Minimum character level."],
+                        "zone": ["type": "string", "description": "Zone name to match."],
+                        "quest": ["type": "string", "description": "Active quest text to match."],
+                        "minutes": ["type": "integer", "description": "Positive minutes from now."],
+                        "due_at": ["type": "string", "description": "Absolute ISO 8601 date and time with timezone."],
+                        "query": ["type": "string", "description": "Reminder ID or unique text for complete/remove."]
+                    ],
+                    "required": ["action"]
+                ]
+            ]
+        ]]
+    }
+    func canHandle(toolName: String) -> Bool { isEnabled && toolName == "reminders" }
+    func execute(toolName: String, argumentsJSON: String, config: CompanionConfig) async -> String {
+        let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]) ?? [:]
+        return await MainActor.run {
+            do {
+                switch args["action"] as? String {
+                case "list":
+                    let items = try ReminderStore.loadAll(for: character).filter { !$0.isCompleted }
+                    return items.isEmpty ? "No pending reminders." : items.map { "\($0.id.uuidString): \($0.text) [\($0.triggerSummary)]" }.joined(separator: "\n")
+                case "add":
+                    var due: Date?
+                    if let minutes = args["minutes"] as? Int {
+                        guard minutes > 0, minutes <= 5_256_000 else { return "Minutes must be between 1 and 5256000." }
+                        due = Date().addingTimeInterval(TimeInterval(minutes) * 60)
+                    }
+                    if let value = args["due_at"] as? String {
+                        guard due == nil, let date = ISO8601DateFormatter().date(from: value) else { return "Provide one valid ISO 8601 due_at or minutes, not both." }
+                        due = date
+                    }
+                    let scope = ChromieReminder.Scope(rawValue: args["scope"] as? String ?? "character")
+                    guard let scope else { return "Invalid reminder scope." }
+                    let item = try ReminderStore.add(text: args["text"] as? String ?? "", scope: scope, profile: character,
+                        atLevel: args["level"] as? Int, inZone: args["zone"] as? String,
+                        onQuest: args["quest"] as? String, dueAt: due)
+                    return "Saved reminder \(item.id.uuidString): \(item.text) [\(item.triggerSummary)]. It appears while Chromie is running."
+                case "complete", "remove":
+                    let remove = args["action"] as? String == "remove"
+                    let item = try ReminderStore.change(args["query"] as? String ?? "", profile: character, remove: remove)
+                    return "\(remove ? "Removed" : "Completed") reminder: \(item.text)"
+                default: return "Choose add, list, complete, or remove."
+                }
+            } catch { return "Reminder operation failed: \(error.localizedDescription)" }
         }
     }
 }
@@ -241,21 +348,21 @@ final class ScreenCaptureIntegration: LocalIntegration {
         return "__CHROMIE_SCREENSHOT__:\(cap.jpegBase64)"
     }
 }
-// MARK: - Web Search Integration (Bifrost MCP BraveSearch -> Direct Brave -> Warcraft Wiki)
+// MARK: - Web Search Integration
 
 final class WebSearchIntegration: LocalIntegration {
     let id = "web_search"
-    let displayName = "Web Search (Bifrost / Brave / Wiki)"
-    let summary = "Searches the live web via Bifrost BraveSearch MCP (when configured), direct Brave Search API, or Warcraft Wiki."
+    let displayName = "Web Search (Brave / Wiki)"
+    let summary = "Searches the live web via the configured Brave Search API or Warcraft Wiki."
     var isEnabled = true
 
     func detectStatus(wowRoot: URL?) -> IntegrationStatus {
         guard isEnabled else { return .disabled }
         if !(Keychain.string(for: "brave.apiKey") ?? "").isEmpty ||
             !(ProcessInfo.processInfo.environment["BRAVE_API_KEY"] ?? "").isEmpty {
-            return .ready("Bifrost MCP / Brave Search ready")
+            return .ready("Brave Search ready")
         }
-        return .ready("Bifrost MCP / Warcraft Wiki ready")
+        return .ready("Warcraft Wiki ready")
     }
 
     func refreshIfNeeded(wowRoot: URL?, force: Bool, onStatusChange: @escaping @MainActor (IntegrationStatus) -> Void) {
@@ -293,9 +400,6 @@ final class WebSearchIntegration: LocalIntegration {
         guard !query.isEmpty else { return "Empty web search query." }
         let limit = max(1, min((args["limit"] as? Int) ?? 5, 8))
 
-        if config.toolBridgeMode != .disabled, let bifrostResult = await searchBifrostMCP(query: query, limit: limit, config: config) {
-            return bifrostResult
-        }
         let braveKey = config.braveSearchAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !braveKey.isEmpty {
             return await searchBrave(query: query, limit: limit, apiKey: braveKey)
@@ -303,64 +407,6 @@ final class WebSearchIntegration: LocalIntegration {
         return await searchWarcraftWiki(query: query, limit: limit)
     }
 
-    private func searchBifrostMCP(query: String, limit: Int, config: CompanionConfig) async -> String? {
-        let base: String
-        let key: String
-        if config.provider == .custom, !config.effectiveBaseURL.isEmpty {
-            base = config.effectiveBaseURL
-            key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else if config.liveProfile.baseURL.lowercased().contains("bifrost") {
-            base = ModelDiscovery.normalizeOpenAIBase(config.liveProfile.baseURL, provider: .custom)
-            key = config.liveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            return nil
-        }
-        guard let url = try? LLMClient.openAIEndpoint(baseURL: base, suffix: "/mcp/tool/execute") else { return nil }
-        let argsData = (try? JSONSerialization.data(withJSONObject: ["query": query, "count": limit])) ?? Data("{}".utf8)
-        let argsString = String(data: argsData, encoding: .utf8) ?? "{}"
-        let payload: [String: Any] = [
-            "type": "function",
-            "function": [
-                "name": "BraveSearch-brave_web_search",
-                "arguments": argsString,
-            ],
-        ]
-        guard let req = try? LLMClient.makeRequest(
-            url: url,
-            headers: key.isEmpty ? [:] : ["Authorization": "Bearer \(key)"],
-            body: payload
-        ) else { return nil }
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<300).contains(code),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let content = (obj["content"] as? String) ?? (obj["result"] as? String),
-                  !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
-            }
-            return formatBifrostBraveContent(content, limit: limit)
-        } catch {
-            return nil
-        }
-    }
-
-    private func formatBifrostBraveContent(_ raw: String, limit: Int) -> String {
-        let lines = raw.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        var formatted: [String] = []
-        for line in lines.prefix(limit) {
-            if let d = line.data(using: .utf8),
-               let item = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                let title = (item["title"] as? String) ?? ""
-                let link = (item["url"] as? String) ?? ""
-                let desc = Self.stripHTML((item["description"] as? String) ?? "")
-                let extra = (item["extra_snippets"] as? [String])?.first.map { Self.stripHTML($0) } ?? ""
-                let body = [desc, extra].filter { !$0.isEmpty }.joined(separator: " ")
-                formatted.append("\(formatted.count + 1). \(title) (\(link))\n   \(body)")
-            }
-        }
-        return formatted.isEmpty ? Self.stripHTML(raw) : formatted.joined(separator: "\n")
-    }
 
     private func searchBrave(query: String, limit: Int, apiKey: String) async -> String {
         var comps = URLComponents(string: "https://api.search.brave.com/res/v1/web/search")
@@ -449,6 +495,7 @@ final class ChatHistorySearchIntegration: LocalIntegration {
     let displayName = "Chat History Semantic Search"
     let summary = "Searches past chat conversations and memory notes using embeddings + keywords."
     var isEnabled = true
+    @MainActor var character = CharacterProfile()
 
     func detectStatus(wowRoot: URL?) -> IntegrationStatus {
         isEnabled ? .ready("Hybrid embeddings + keyword search ready") : .disabled
@@ -487,7 +534,8 @@ final class ChatHistorySearchIntegration: LocalIntegration {
         let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]) ?? [:]
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let limit = max(1, min((args["limit"] as? Int) ?? 5, 12))
-        return await ChatHistoryIndex.shared.search(query: query, limit: limit, config: config)
+        let key = await MainActor.run { MemoryFiles.characterKey(for: self.character) }
+        return await ChatHistoryIndex.shared.search(query: query, limit: limit, config: config, characterKey: key)
     }
 }
 

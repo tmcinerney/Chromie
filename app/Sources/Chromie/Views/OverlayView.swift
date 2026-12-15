@@ -64,6 +64,7 @@ struct OverlayView: View {
     @ViewState private var deletingChat = false
     @ViewState private var copiedEntryID: UUID?
     @ViewState private var copiedImageID: UUID?
+    @ViewState private var showReminders = false
 
     private var showChrome: Bool {
         !state.config.minimalInGame
@@ -72,6 +73,7 @@ struct OverlayView: View {
             || state.isHoveringOverlay
             || !state.draftQuestion.isEmpty
             || state.pendingImageBase64 != nil
+            || !state.dueReminders.isEmpty
             || state.entries.isEmpty
     }
 
@@ -240,6 +242,49 @@ struct OverlayView: View {
 
                 WindowDragArea()
                     .frame(minWidth: 8, maxHeight: 22)
+                Button {
+                    showReminders.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: state.dueReminders.isEmpty ? "bell" : "bell.badge.fill")
+                        if !state.reminders.isEmpty { Text("\(state.reminders.count)").font(.caption2) }
+                    }
+                    .foregroundColor(state.dueReminders.isEmpty ? .secondary : Chrome.gold)
+                }
+                .buttonStyle(.plain)
+                .help("Reminders")
+                .popover(isPresented: $showReminders) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Reminders").font(.headline)
+                        Text("Checked while Chromie is running, using the latest synced character data.")
+                            .font(.caption).foregroundColor(.secondary)
+                        if let error = state.reminderError {
+                            Text(error).font(.caption).foregroundColor(.orange)
+                        }
+                        if state.reminders.isEmpty {
+                            Text("No pending reminders. Ask Chromie to create one.").font(.caption)
+                        } else {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ForEach(state.reminders) { reminder in
+                                        HStack(alignment: .top) {
+                                            VStack(alignment: .leading) {
+                                                Text(reminder.text)
+                                                Text(reminder.triggerSummary).font(.caption).foregroundColor(.secondary)
+                                                if state.dueReminders.contains(reminder) {
+                                                    Text("Due").font(.caption.bold()).foregroundColor(Chrome.gold)
+                                                }
+                                            }
+                                            Spacer()
+                                            Button("Done") { state.completeReminder(reminder) }
+                                        }
+                                    }
+                                }
+                            }.frame(maxHeight: 250)
+                        }
+                    }.padding().frame(width: 320)
+                }
+
 
                 ChromeIconButton(
                     systemName: state.isClickThrough ? "lock.fill" : "lock.open",
@@ -282,6 +327,18 @@ struct OverlayView: View {
                 .background(Color.black.opacity(0.35))
 
                 Divider().overlay(Color.white.opacity(0.12))
+                if !state.dueReminders.isEmpty {
+                    HStack {
+                        Image(systemName: "bell.badge.fill").foregroundColor(Chrome.gold)
+                        Text(state.dueReminders.map(\.text).joined(separator: " • "))
+                            .font(.caption).lineLimit(2)
+                        Spacer()
+                        Button("Reminders") { showReminders = true }.buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, Chrome.horizontalPadding)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.5))
+                }
             }
             .opacity(showChrome ? 1 : 0)
             .allowsHitTesting(showChrome)
@@ -483,7 +540,7 @@ struct OverlayView: View {
                                         .foregroundColor(.white)
                                     if let shotName = entry.screenshotPath {
                                         let shotURL = AppPaths.capturesDirectory.appendingPathComponent(shotName)
-                                        if let img = NSImage(contentsOf: shotURL) {
+                                        if let img = CaptureImageCache.image(for: shotURL) {
                                             ZStack(alignment: .topTrailing) {
                                                 Button {
                                                     NSWorkspace.shared.open(shotURL)
@@ -941,3 +998,14 @@ private struct TurnJumperPill: View {
     }
 }
 
+
+private enum CaptureImageCache {
+    private static let cache = NSCache<NSString, NSImage>()
+    static func image(for url: URL) -> NSImage? {
+        let key = url.path as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+}

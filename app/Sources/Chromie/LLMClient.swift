@@ -204,6 +204,41 @@ struct CustomSlashCommand: Identifiable, Codable, Equatable {
     var id = UUID()
     var command: String
     var prompt: String
+    var parameters: [String] = []
+
+    init(id: UUID = UUID(), command: String, prompt: String, parameters: [String] = []) {
+        self.id = id
+        self.command = command
+        self.prompt = prompt
+        self.parameters = parameters
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        command = try container.decode(String.self, forKey: .command)
+        prompt = try container.decode(String.self, forKey: .prompt)
+        parameters = try container.decodeIfPresent([String].self, forKey: .parameters) ?? []
+    }
+
+    static func validParameters(_ names: [String]) -> Bool {
+        var seen = Set<String>()
+        return names.allSatisfy { name in
+            guard name != "args", let first = name.utf8.first,
+                  (65...90).contains(first) || (97...122).contains(first) || first == 95,
+                  name.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 })
+            else { return false }
+            return seen.insert(name).inserted
+        }
+    }
+
+    var usage: String {
+        if !parameters.isEmpty {
+            return ([normalizedCommand] + parameters.map { "<\($0)>" }).joined(separator: " ")
+        }
+        return prompt.contains("{{args}}") ? "\(normalizedCommand) <args>" : normalizedCommand
+    }
+
 
     var normalizedCommand: String {
         let clean = command.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,9 +250,39 @@ struct CustomSlashCommand: Identifiable, Codable, Equatable {
 
     func expanded(with arg: String) -> String {
         let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if p.contains("{{args}}") {
-            return p.replacingOccurrences(of: "{{args}}", with: arg)
+        if parameters.isEmpty {
+            if p.contains("{{args}}") {
+                return p.replacingOccurrences(of: "{{args}}", with: arg)
+            }
+            return arg.isEmpty ? p : "\(p)\n\nAdditional context: \(arg)"
         }
+        let values = arg.split(
+            maxSplits: parameters.count - 1,
+            omittingEmptySubsequences: true,
+            whereSeparator: { $0.isWhitespace }
+        ).map(String.init)
+        var substitutions = ["args": arg]
+        for (index, name) in parameters.enumerated() {
+            substitutions[name] = index < values.count ? values[index] : ""
+        }
+
+        var result = ""
+        var cursor = p.startIndex
+        var substituted = false
+        while let open = p.range(of: "{{", range: cursor..<p.endIndex),
+              let close = p.range(of: "}}", range: open.upperBound..<p.endIndex) {
+            result += p[cursor..<open.lowerBound]
+            let name = String(p[open.upperBound..<close.lowerBound])
+            if let value = substitutions[name] {
+                result += value
+                substituted = true
+            } else {
+                result += p[open.lowerBound..<close.upperBound]
+            }
+            cursor = close.upperBound
+        }
+        result += p[cursor...]
+        if substituted { return result }
         return arg.isEmpty ? p : "\(p)\n\nAdditional context: \(arg)"
     }
 
@@ -285,6 +350,7 @@ struct CompanionConfig {
     var micDeviceUID: String
     var micChannel: Int
     var liveEchoGuard: Bool
+    var embeddingModel: String = ""
     var apiKey: String {
         get { key(for: provider) }
         set {
@@ -333,10 +399,7 @@ struct CompanionConfig {
     }
 
     var customBaseURL: String {
-        get {
-            let val = profiles[LLMProvider.custom.rawValue]?.baseURL ?? ""
-            return val.isEmpty ? "http://localhost:8080/v1" : val
-        }
+        get { profiles[LLMProvider.custom.rawValue]?.baseURL ?? "" }
         set {
             var p = profiles[LLMProvider.custom.rawValue] ?? ProviderProfile()
             p.baseURL = newValue
@@ -508,7 +571,7 @@ struct CompanionConfig {
         } else {
             let legacyKey = d.string(forKey: "apiKey") ?? ""
             let legacyModel = d.string(forKey: "model") ?? env["BESPOKE_MODEL"] ?? ""
-            let legacyCustomURL = d.string(forKey: "customBaseURL") ?? env["BESPOKE_BASE_URL"] ?? "http://localhost:8080/v1"
+            let legacyCustomURL = d.string(forKey: "customBaseURL") ?? env["BESPOKE_BASE_URL"] ?? ""
             let legacyOllama = d.string(forKey: "ollamaHost") ?? env["OLLAMA_HOST"] ?? "http://localhost:11434/v1"
 
             loadedProfiles[defaultProvider.rawValue] = ProviderProfile(
@@ -662,12 +725,17 @@ struct CompanionConfig {
             overlayStyle: ovStyle,
             micDeviceUID: d.string(forKey: "micDeviceUID") ?? "",
             micChannel: d.object(forKey: "micChannel") != nil ? d.integer(forKey: "micChannel") : 0,
-            liveEchoGuard: d.object(forKey: "liveEchoGuard") != nil ? d.bool(forKey: "liveEchoGuard") : true
+            liveEchoGuard: d.object(forKey: "liveEchoGuard") != nil ? d.bool(forKey: "liveEchoGuard") : true,
+            embeddingModel: d.string(forKey: "embeddingModel") ?? ""
         )
     }
 
     func save() {
         let d = UserDefaults.standard
+        d.set(embeddingModel, forKey: "embeddingModel")
+        if let data = try? JSONEncoder().encode(customCommands) {
+            d.set(data, forKey: "customSlashCommands")
+        }
         d.set(provider.rawValue, forKey: "provider")
         var sanitized = profiles
         for (key, profile) in sanitized where !profile.apiKey.isEmpty {
@@ -790,7 +858,7 @@ struct LLMClient {
         }
         let custom = config.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = custom.isEmpty ? defaultBasePrompt(for: config) : custom
-        let memory = MemoryFiles.curatedBlock()
+        let memory = MemoryFiles.curatedBlock(character: character)
         return "\(base)\(wowStateLine)\(charLine)\(memory)\n\nFormatting: \(config.responseStyle.instruction)"
     }
 

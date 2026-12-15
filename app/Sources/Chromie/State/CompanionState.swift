@@ -28,7 +28,7 @@ final class CompanionState: ObservableObject {
         let custom = config.customCommands.compactMap { item -> SlashCommandItem? in
             let cmd = item.normalizedCommand
             guard !cmd.isEmpty else { return nil }
-            let usage = item.prompt.contains("{{args}}") ? "\(cmd) <args>" : cmd
+            let usage = item.usage
             let preview = item.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             return SlashCommandItem(cmd: cmd, usage: usage, description: preview)
         }
@@ -36,7 +36,22 @@ final class CompanionState: ObservableObject {
     }
     @Published var sessions: [ChatSession] = []
     @Published var activeSessionID: UUID = UUID()
-    @Published var character: CharacterProfile = CharacterProfile()
+    @Published var character: CharacterProfile = CharacterProfile() {
+        didSet {
+            guard didFinishInit else { return }
+            if MemoryFiles.characterKey(for: oldValue) != MemoryFiles.characterKey(for: character), liveCallState.isActive {
+                stopLiveCall()
+            }
+            integrationManager.memory.character = character
+            integrationManager.reminders.character = character
+            integrationManager.history.character = character
+            reminders = []
+            refreshReminders()
+        }
+    }
+    @Published var reminders: [ChromieReminder] = []
+    @Published var reminderError: String?
+    @Published var reminderNow = Date()
     @Published var availableCharacters: [CharacterProfile] = []
     @Published var isVisible: Bool = true
     @Published var isWatching: Bool = true
@@ -117,6 +132,10 @@ final class CompanionState: ObservableObject {
             guard didFinishInit else { return }
             config.save()
             applyOverlayVisibility()
+            if oldValue.customCommands.map(\.normalizedCommand) != config.customCommands.map(\.normalizedCommand)
+                || oldValue.wowRoot != config.wowRoot {
+                syncAddonCommands()
+            }
             if oldValue.dictationShortcut != config.dictationShortcut
                 || oldValue.liveCallShortcut != config.liveCallShortcut
                 || oldValue.overlayShortcut != config.overlayShortcut
@@ -141,6 +160,7 @@ final class CompanionState: ObservableObject {
     private var liveSessionID: UUID?
     private var centerObservers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var reminderTimer: AnyCancellable?
     var activeSessionIndex: Int? {
         sessions.firstIndex(where: { $0.id == activeSessionID })
     }
@@ -188,6 +208,7 @@ final class CompanionState: ObservableObject {
             .sink { [weak self] in self?.isTranscribingDictation = $0 }
             .store(in: &speechCancellables)
         wowClients = AddonInstaller.detectedClients()
+        syncAddonCommands()
         speechInput.onPartial = { [weak self] text in
             guard let self else { return }
             if self.isTestingDictation {
@@ -261,6 +282,19 @@ final class CompanionState: ObservableObject {
         }
         self.availableCharacters = MemoryStore.listCharactersFromWTF(wowRoot: initialConfig.wowRoot)
         self.character = MemoryStore.loadCharacterFromWTF(wowRoot: initialConfig.wowRoot) ?? mem.character
+        integrationManager.memory.character = character
+        integrationManager.reminders.character = character
+        integrationManager.history.character = character
+        refreshReminders()
+        reminderTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect().sink { [weak self] now in
+            self?.reminderNow = now
+            self?.refreshReminders()
+        }
+        centerObservers.append(NotificationCenter.default.addObserver(
+            forName: .chromieRemindersChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshReminders() }
+        })
         integrationManager.refresh(wowRoot: initialConfig.wowRoot)
         startWatcher()
         let hk = HotkeyManager(
@@ -360,8 +394,9 @@ final class CompanionState: ObservableObject {
         )
         let snapshotSessions = sessions
         let snapshotConfig = config
+        let snapshotCharacterKey = MemoryFiles.characterKey(for: character)
         Task.detached(priority: .utility) {
-            await ChatHistoryIndex.shared.scheduleSync(sessions: snapshotSessions, config: snapshotConfig)
+            await ChatHistoryIndex.shared.scheduleSync(sessions: snapshotSessions, config: snapshotConfig, characterKey: snapshotCharacterKey)
         }
         historySaveFailed = !saved
     }
@@ -463,7 +498,11 @@ final class CompanionState: ObservableObject {
         } else {
             integrationManager.refresh(wowRoot: config.wowRoot)
         }
-        addonNotice = wowClients.isEmpty ? "No World of Warcraft installs detected." : nil
+        if wowClients.isEmpty {
+            addonNotice = "No World of Warcraft installs detected."
+        } else {
+            syncAddonCommands()
+        }
     }
 
     func selectWoWClient(_ root: URL) {
@@ -485,11 +524,40 @@ final class CompanionState: ObservableObject {
         return "Listening"
     }
 
+    private func syncAddonCommands() {
+        var clients = wowClients
+        let root = config.wowRoot.standardizedFileURL
+        if !clients.contains(where: { $0.root.standardizedFileURL == root }) {
+            clients.append(WoWClient(id: root.path, root: root))
+        }
+        var changed = false
+        var errors: [String] = []
+        for client in clients {
+            let toc = client.addonURL.appendingPathComponent("Chromie.toc")
+            guard FileManager.default.fileExists(atPath: toc.path) else { continue }
+            do {
+                if try AddonInstaller.syncCustomCommands(config.customCommands, to: client) {
+                    changed = true
+                }
+            } catch {
+                errors.append("\(client.name): \(error.localizedDescription)")
+            }
+        }
+        if !errors.isEmpty {
+            addonNotice = "Custom command sync failed: " + errors.joined(separator: " ")
+                + (changed ? " Reload WoW for successful updates." : "")
+        } else if changed {
+            addonNotice = "Custom commands synced. Use /reload in WoW to apply changes."
+        } else if addonNotice?.hasPrefix("Custom command sync failed:") == true {
+            addonNotice = nil
+        }
+    }
+
     func installAddon(_ client: WoWClient) {
         do {
-            let version = try AddonInstaller.install(client)
+            let version = try AddonInstaller.install(client, customCommands: config.customCommands)
             let enabled = (try? AddonInstaller.enableForAllCharacters(client)) ?? 0
-            addonNotice = "Installed Chromie \(version) in \(client.name)" + (enabled > 0 ? " (enabled for \(enabled) character(s))" : "")
+            addonNotice = "Installed Chromie \(version) in \(client.name)" + (enabled > 0 ? " (enabled for \(enabled) character(s))" : "") + ". Use /reload in WoW to apply changes."
         } catch {
             addonNotice = "Install failed: \(error.localizedDescription)"
         }
@@ -602,15 +670,16 @@ final class CompanionState: ObservableObject {
         liveSessionID = activeSessionID
         let activeConfig = config
         let activeChar = character
-        let activeIntegrations = integrationManager.integrations
+        let activeIntegrations = integrationManager.snapshot(for: activeChar)
         let wowOnline = isWoWRunning
         var sessionContext = ""
         if let sIdx = activeSessionIndex {
             var ctxParts: [String] = []
-            if !sessions[sIdx].summary.isEmpty {
+            let key = MemoryFiles.characterKey(for: activeChar)
+            if let key, sessions[sIdx].summaryCharacterKey == key, !sessions[sIdx].summary.isEmpty {
                 ctxParts.append("Summary: \(sessions[sIdx].summary)")
             }
-            let recent = sessions[sIdx].entries.suffix(4).filter { !$0.isLoading && $0.provider != "Error" }
+            let recent = sessions[sIdx].entries.filter { key != nil && $0.characterKey == key && !$0.isLoading && $0.provider != "Error" }.suffix(4)
             for item in recent {
                 ctxParts.append("Player: \(item.question)\nChromie: \(item.answer)")
             }
@@ -664,7 +733,8 @@ final class CompanionState: ObservableObject {
             hasScreenshot: false,
             provider: label,
             answer: "",
-            isLoading: true
+            isLoading: true,
+            characterKey: MemoryFiles.characterKey(for: character)
         )
         sessions[sIdx].entries.append(entry)
         if sessions[sIdx].title == "New Chat" && !initialQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -706,6 +776,7 @@ final class CompanionState: ObservableObject {
                 answer: prev.answer,
                 spokenAnswer: prev.spokenAnswer,
                 isLoading: prev.isLoading,
+                characterKey: prev.characterKey,
                 timestamp: prev.timestamp
             )
             if sessions[sIdx].title == "New Chat", updatedQ != "(Voice)", updatedQ.count >= 12 {
@@ -859,6 +930,28 @@ final class CompanionState: ObservableObject {
         speechPermission = Self.speechStatus()
         if hasScreenPermission && (!wasGranted || pixelBridgeStatus.hasPrefix("Halted")) {
             restartWatcher()
+        }
+    }
+
+    var dueReminders: [ChromieReminder] {
+        reminders.filter { $0.shouldTrigger(for: character, now: reminderNow) }
+    }
+
+    func refreshReminders() {
+        do {
+            reminders = try ReminderStore.loadAll(for: character).filter { !$0.isCompleted }
+            reminderError = nil
+        } catch {
+            reminderError = "Could not load reminders: \(error.localizedDescription)"
+        }
+    }
+
+    func completeReminder(_ reminder: ChromieReminder) {
+        do {
+            try ReminderStore.change(reminder.id.uuidString, profile: character, remove: false)
+            refreshReminders()
+        } catch {
+            reminderError = "Could not complete reminder: \(error.localizedDescription)"
         }
     }
 
@@ -1048,28 +1141,37 @@ final class CompanionState: ObservableObject {
             return
         }
         let parts = payload.components(separatedBy: " :: Quests: ")
-        let context = parts[0]
-        if let parsed = CharacterProfile.parse(from: context) {
-            var merged = parsed
-            if merged.name == character.name || merged.name == "Adventurer" {
-                if merged.name == "Adventurer" { merged.name = character.name }
+        let (context, realm) = Self.contextAndRealm(parts[0])
+        if var merged = CharacterProfile.parse(from: context) {
+            merged.realm = realm
+            if let key = MemoryFiles.characterKey(for: merged), key == MemoryFiles.characterKey(for: character) {
                 if merged.race.isEmpty { merged.race = character.race }
                 if merged.faction.isEmpty { merged.faction = character.faction }
                 if merged.className == "Warrior" && !character.className.isEmpty && !context.contains("Warrior") {
                     merged.className = character.className
                     merged.classFile = character.classFile
                 }
-                if parts.count > 1, !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    merged.quests = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    merged.quests = character.quests
-                }
+                merged.quests = character.quests
+            }
+            if parts.count > 1, !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                merged.quests = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if merged != character {
                 character = merged
                 persistMemory()
             }
         }
+    }
+
+    private static func contextAndRealm(_ context: String) -> (String, String?) {
+        var realm: String?
+        let fields = context.components(separatedBy: " :: ").filter { field in
+            guard field.hasPrefix("Realm: ") else { return true }
+            let value = String(field.dropFirst("Realm: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            realm = value.isEmpty ? nil : value
+            return false
+        }
+        return (fields.joined(separator: " :: "), realm)
     }
 
     func handleIncomingPayload(_ payload: String) {
@@ -1086,15 +1188,15 @@ final class CompanionState: ObservableObject {
         }
 
         let ctxParts = context.components(separatedBy: " :: Quests: ")
-        if let parsed = CharacterProfile.parse(from: ctxParts[0]) {
-            var merged = parsed
-            if merged.name == character.name {
+        let (characterContext, realm) = Self.contextAndRealm(ctxParts[0])
+        if var merged = CharacterProfile.parse(from: characterContext) {
+            merged.realm = realm
+            if let key = MemoryFiles.characterKey(for: merged), key == MemoryFiles.characterKey(for: character) {
                 if merged.race.isEmpty { merged.race = character.race }
-                if ctxParts.count > 1, !ctxParts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    merged.quests = ctxParts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    merged.quests = character.quests
-                }
+                merged.quests = character.quests
+            }
+            if ctxParts.count > 1, !ctxParts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                merged.quests = ctxParts[1].trimmingCharacters(in: .whitespacesAndNewlines)
             }
             character = merged
         }
@@ -1232,7 +1334,8 @@ final class CompanionState: ObservableObject {
             context: "System",
             provider: "local",
             answer: answer,
-            isLoading: false
+            isLoading: false,
+            characterKey: MemoryFiles.characterKey(for: character)
         )
         sessions[sIdx].entries.append(note)
         persistMemory()
@@ -1242,14 +1345,17 @@ final class CompanionState: ObservableObject {
         let targetID = sessionID ?? activeSessionID
         guard !isCompacting,
               let sIdx = sessions.firstIndex(where: { $0.id == targetID }),
-              sessions[sIdx].entries.count > 2 else { return }
-        isCompacting = true
-
-        let currentEntries = sessions[sIdx].entries
-        let currentSummary = sessions[sIdx].summary
+              let key = MemoryFiles.characterKey(for: character) else { return }
+        guard sessions[sIdx].summary.isEmpty || sessions[sIdx].summaryCharacterKey == key else {
+            appendLocalNote(question: "/compact", answer: "This chat contains a summary from another or unknown character; start a new chat to compact.")
+            return
+        }
+        let currentEntries = sessions[sIdx].entries.filter { $0.characterKey == key }
         let splitIndex = max(0, currentEntries.count - 2)
         let toCompact = Array(currentEntries.prefix(splitIndex))
         let compactedIDs = Set(toCompact.map(\.id))
+        let currentSummary = sessions[sIdx].summary
+        isCompacting = true
         guard !toCompact.isEmpty else {
             isCompacting = false
             return
@@ -1274,6 +1380,7 @@ final class CompanionState: ObservableObject {
                 )
                 if let idx = sessions.firstIndex(where: { $0.id == targetID }) {
                     sessions[idx].summary = condensed
+                    sessions[idx].summaryCharacterKey = key
                     sessions[idx].entries.removeAll { compactedIDs.contains($0.id) }
                     sessions[idx].updatedAt = Date()
                     persistMemory()
@@ -1553,17 +1660,18 @@ final class CompanionState: ObservableObject {
 
         let targetSessionID = sessions[sIdx].id
         var history: [LLMMessage] = []
-        if !sessions[sIdx].summary.isEmpty {
+        let characterKey = MemoryFiles.characterKey(for: character)
+        if let characterKey, sessions[sIdx].summaryCharacterKey == characterKey, !sessions[sIdx].summary.isEmpty {
             history.append(LLMMessage(role: "user", content: "[Memory Summary]\n\(sessions[sIdx].summary)"))
             history.append(LLMMessage(role: "assistant", content: "Understood, I have your progress context."))
         }
-        for item in sessions[sIdx].entries.suffix(4) where !item.isLoading && item.provider != "Error" {
+        for item in sessions[sIdx].entries.filter({ characterKey != nil && $0.characterKey == characterKey && !$0.isLoading && $0.provider != "Error" }).suffix(4) {
             history.append(LLMMessage(role: "user", content: item.question))
             history.append(LLMMessage(role: "assistant", content: item.answer))
         }
         let savedCapture = imageBase64.flatMap { ScreenCapture.saveCapture(base64JPEG: $0) }
         history.append(LLMMessage(role: "user", content: fullPrompt, imageBase64: imageBase64))
-        let entry = QAEntry(question: question, context: context, hasScreenshot: imageBase64 != nil, screenshotPath: savedCapture)
+        let entry = QAEntry(question: question, context: context, hasScreenshot: imageBase64 != nil, screenshotPath: savedCapture, characterKey: MemoryFiles.characterKey(for: character))
         sessions[sIdx].entries.append(entry)
         if sessions[sIdx].title == "New Chat" {
             let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1575,7 +1683,7 @@ final class CompanionState: ObservableObject {
         let entryID = entry.id
         let activeConfig = config
         let activeCharacter = character
-        let activeIntegrations = integrationManager.integrations
+        let activeIntegrations = integrationManager.snapshot(for: activeCharacter)
         let wowOnline = isWoWRunning
         @MainActor final class StreamSpeechTracker {
             var spokenOffset = 0
@@ -1705,6 +1813,7 @@ final class CompanionState: ObservableObject {
                 answer: prev.answer,
                 spokenAnswer: prev.spokenAnswer,
                 isLoading: prev.isLoading,
+                characterKey: prev.characterKey,
                 timestamp: prev.timestamp
             )
             persistMemory()
@@ -1723,6 +1832,7 @@ final class CompanionState: ObservableObject {
             answer: prev.answer,
             spokenAnswer: prev.spokenAnswer,
             isLoading: prev.isLoading,
+            characterKey: prev.characterKey,
             timestamp: prev.timestamp
         )
         persistMemory()

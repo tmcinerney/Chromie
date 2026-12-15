@@ -3,12 +3,12 @@ import CryptoKit
 import NaturalLanguage
 
 /// Hybrid semantic + keyword index over past Chromie chat history and memory markdown files.
-/// Uses Bifrost `/v1/embeddings` (`gemini/gemini-embedding-001`) when configured, falling back
-/// cleanly to Apple's on-device `NLEmbedding.sentenceEmbedding` and keyword scoring.
+/// Uses on-device embeddings by default; a configured embedding model opts into
+/// sending indexed text to the selected OpenAI-compatible endpoint.
 actor ChatHistoryIndex {
     static let shared = ChatHistoryIndex()
 
-    struct IndexedChunk: Codable {
+    struct IndexedChunk {
         let id: String
         let source: String
         let text: String
@@ -18,54 +18,48 @@ actor ChatHistoryIndex {
         let updatedAt: TimeInterval
     }
 
-    private struct StoreFile: Codable {
-        var version: Int = 1
-        var chunks: [IndexedChunk] = []
-    }
-
-    private static var indexURL: URL {
-        AppPaths.supportDirectory.appendingPathComponent("history_embeddings.json")
-    }
-
     private var chunks: [String: IndexedChunk] = [:]
-    private var loaded = false
     private var syncTask: Task<Void, Never>?
+    private var activeCharacterKey: String?
 
-    func scheduleSync(sessions: [ChatSession], config: CompanionConfig) {
+    func scheduleSync(sessions: [ChatSession], config: CompanionConfig, characterKey: String?) {
         syncTask?.cancel()
         syncTask = Task {
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            await sync(sessions: sessions, config: config)
+            await sync(sessions: sessions, config: config, characterKey: characterKey)
         }
     }
 
-    func sync(sessions: [ChatSession], config: CompanionConfig) async {
-        loadIfNeeded()
-        let desired = collectCandidateChunks(sessions: sessions)
+    func sync(sessions: [ChatSession], config: CompanionConfig, characterKey: String?) async {
+        guard let characterKey else {
+            activeCharacterKey = nil
+            chunks.removeAll()
+            return
+        }
+        if activeCharacterKey != characterKey {
+            chunks.removeAll()
+            activeCharacterKey = characterKey
+        }
+        let desired = collectCandidateChunks(sessions: sessions, characterKey: characterKey)
         let desiredIDs = Set(desired.map(\.id))
 
         // Drop stale entries
-        var dirty = false
         for existingID in Array(chunks.keys) where !desiredIDs.contains(existingID) {
             chunks.removeValue(forKey: existingID)
-            dirty = true
         }
 
         let endpoint = resolveEmbeddingEndpoint(config: config)
-        let targetBackend = endpoint != nil ? "gemini-embedding-001" : "apple-nl"
+        let targetBackend = endpoint.map { "remote:\(Self.sha256Hex($0.baseURL)):\($0.model)" } ?? "apple-nl"
 
         let pending = desired.filter { item in
             guard let old = chunks[item.id] else { return true }
             if old.hash != item.hash { return true }
-            if old.backend != targetBackend && endpoint != nil { return true }
+            if old.backend != targetBackend { return true }
             return old.vector.isEmpty
         }
 
-        guard !pending.isEmpty else {
-            if dirty { save() }
-            return
-        }
+        guard !pending.isEmpty else { return }
 
         var embeddedVectors: [[Float]?] = Array(repeating: nil, count: pending.count)
         if let ep = endpoint {
@@ -74,11 +68,12 @@ actor ChatHistoryIndex {
             while start < pending.count {
                 let end = min(start + 24, pending.count)
                 let sliceTexts = pending[start..<end].map { String($0.text.prefix(1500)) }
-                if let batchVecs = await fetchRemoteEmbeddings(texts: sliceTexts, baseURL: ep.baseURL, apiKey: ep.apiKey) {
+                if let batchVecs = await fetchRemoteEmbeddings(texts: sliceTexts, baseURL: ep.baseURL, apiKey: ep.apiKey, model: ep.model) {
                     for i in 0..<min(batchVecs.count, end - start) {
                         embeddedVectors[start + i] = batchVecs[i]
                     }
                 }
+                guard activeCharacterKey == characterKey, !Task.isCancelled else { return }
                 start = end
             }
         }
@@ -90,7 +85,7 @@ actor ChatHistoryIndex {
                     source: item.source,
                     text: item.text,
                     hash: item.hash,
-                    backend: "gemini-embedding-001",
+                    backend: targetBackend,
                     vector: Self.normalize(remoteVec),
                     updatedAt: item.updatedAt
                 )
@@ -106,18 +101,19 @@ actor ChatHistoryIndex {
                     updatedAt: item.updatedAt
                 )
             }
-            dirty = true
         }
 
-        if dirty { save() }
     }
 
-    func search(query: String, limit: Int, config: CompanionConfig) async -> String {
+    func search(query: String, limit: Int, config: CompanionConfig, characterKey: String?) async -> String {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return "Empty search query." }
 
         let persisted = MemoryStore.load()
-        await sync(sessions: persisted.sessions, config: config)
+        await sync(sessions: persisted.sessions, config: config, characterKey: characterKey)
+        guard let characterKey, activeCharacterKey == characterKey else {
+            return "Character identity is unavailable or changed; chat history search is unavailable."
+        }
 
         guard !chunks.isEmpty else {
             return "No chat history or memory notes indexed yet."
@@ -126,8 +122,9 @@ actor ChatHistoryIndex {
         let endpoint = resolveEmbeddingEndpoint(config: config)
         var remoteQueryVec: [Float]?
         if let ep = endpoint {
-            remoteQueryVec = await fetchRemoteEmbeddings(texts: [q], baseURL: ep.baseURL, apiKey: ep.apiKey)?.first
+            remoteQueryVec = await fetchRemoteEmbeddings(texts: [q], baseURL: ep.baseURL, apiKey: ep.apiKey, model: ep.model)?.first
         }
+        guard activeCharacterKey == characterKey else { return "Character changed during search." }
         let localQueryVec = Self.localEmbed(q)
         let qTokens = Self.tokenize(q)
 
@@ -137,7 +134,7 @@ actor ChatHistoryIndex {
         for chunk in chunks.values {
             let kw = Self.keywordScore(queryTokens: qTokens, text: chunk.text)
             let sem: Double
-            if chunk.backend == "gemini-embedding-001", let rq = remoteQueryVec, rq.count == chunk.vector.count {
+            if let ep = endpoint, chunk.backend == "remote:\(Self.sha256Hex(ep.baseURL)):\(ep.model)", let rq = remoteQueryVec, rq.count == chunk.vector.count {
                 sem = max(0, Self.cosine(rq, chunk.vector))
             } else if chunk.backend == "apple-nl", !localQueryVec.isEmpty, localQueryVec.count == chunk.vector.count {
                 sem = max(0, Self.cosine(localQueryVec, chunk.vector))
@@ -172,7 +169,7 @@ actor ChatHistoryIndex {
         let updatedAt: TimeInterval
     }
 
-    private func collectCandidateChunks(sessions: [ChatSession]) -> [Candidate] {
+    private func collectCandidateChunks(sessions: [ChatSession], characterKey: String) -> [Candidate] {
         var out: [Candidate] = []
         let fmt = DateFormatter()
         fmt.dateStyle = .short
@@ -180,6 +177,7 @@ actor ChatHistoryIndex {
 
         for session in sessions {
             for entry in session.entries {
+                guard entry.characterKey == characterKey else { continue }
                 let q = entry.question.trimmingCharacters(in: .whitespacesAndNewlines)
                 let a = entry.answer.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !entry.isLoading, !a.isEmpty, a != "(Interrupted)", !q.isEmpty else { continue }
@@ -201,6 +199,7 @@ actor ChatHistoryIndex {
             memDir.appendingPathComponent("USER.md"),
             memDir.appendingPathComponent("MEMORY.md"),
         ]
+        mdFiles.append(MemoryFiles.characterDirectory(for: characterKey).appendingPathComponent("MEMORY.md"))
         let notesDir = memDir.appendingPathComponent("notes", isDirectory: true)
         if let noteFiles = try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil) {
             mdFiles.append(contentsOf: noteFiles.filter { $0.pathExtension == "md" })
@@ -214,7 +213,7 @@ actor ChatHistoryIndex {
             for (idx, para) in paragraphs.enumerated() {
                 let src = file.lastPathComponent
                 out.append(Candidate(
-                    id: "md:\(file.lastPathComponent)#\(idx)",
+                    id: "md:\(Self.sha256Hex(file.path))#\(idx)",
                     source: src,
                     text: para,
                     hash: Self.sha256Hex(para),
@@ -228,21 +227,15 @@ actor ChatHistoryIndex {
 
     // MARK: - Embedding Backends
 
-    private func resolveEmbeddingEndpoint(config: CompanionConfig) -> (baseURL: String, apiKey: String)? {
-        if config.provider == .custom {
-            let base = config.effectiveBaseURL
-            let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !base.isEmpty && !key.isEmpty { return (base, key) }
-        }
-        let liveBase = config.liveProfile.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let liveKey = config.liveAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if liveBase.lowercased().contains("bifrost"), !liveKey.isEmpty {
-            return (ModelDiscovery.normalizeOpenAIBase(liveBase, provider: .custom), liveKey)
-        }
-        return nil
+    private func resolveEmbeddingEndpoint(config: CompanionConfig) -> (baseURL: String, apiKey: String, model: String)? {
+        let model = config.embeddingModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty, config.provider == .custom else { return nil }
+        let base = config.effectiveBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return nil }
+        return (base, config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), model)
     }
 
-    private func fetchRemoteEmbeddings(texts: [String], baseURL: String, apiKey: String) async -> [[Float]]? {
+    private func fetchRemoteEmbeddings(texts: [String], baseURL: String, apiKey: String, model: String) async -> [[Float]]? {
         guard !texts.isEmpty,
               let url = try? LLMClient.openAIEndpoint(baseURL: baseURL, suffix: "/embeddings") else {
             return nil
@@ -250,7 +243,7 @@ actor ChatHistoryIndex {
         var headers: [String: String] = ["Content-Type": "application/json"]
         if !apiKey.isEmpty { headers["Authorization"] = "Bearer \(apiKey)" }
         let body: [String: Any] = [
-            "model": "gemini/gemini-embedding-001",
+            "model": model,
             "input": texts,
         ]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
@@ -320,21 +313,4 @@ actor ChatHistoryIndex {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private func loadIfNeeded() {
-        guard !loaded else { return }
-        loaded = true
-        guard let data = try? Data(contentsOf: Self.indexURL),
-              let store = try? JSONDecoder().decode(StoreFile.self, from: data) else {
-            return
-        }
-        for c in store.chunks { chunks[c.id] = c }
-    }
-
-    private func save() {
-        AppPaths.ensure(AppPaths.supportDirectory)
-        let store = StoreFile(chunks: Array(chunks.values))
-        if let data = try? JSONEncoder().encode(store) {
-            try? data.write(to: Self.indexURL, options: .atomic)
-        }
-    }
 }

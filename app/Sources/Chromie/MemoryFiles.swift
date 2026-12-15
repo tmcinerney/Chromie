@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Curated USER/MEMORY Markdown files and optional notes on disk.
 enum MemoryFiles {
@@ -9,6 +10,35 @@ enum MemoryFiles {
 
     static let userLimit = 1_375
     static let memoryLimit = 2_200
+
+    static func characterKey(for profile: CharacterProfile) -> String? {
+        let name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let realm = (profile.realm ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.isEmpty, name != "adventurer", !realm.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data("\(realm)\0\(name)".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func characterDirectory(for key: String) -> URL {
+        root.appendingPathComponent("characters", isDirectory: true)
+            .appendingPathComponent(key, isDirectory: true)
+    }
+
+    static func characterMemoryURL(for character: CharacterProfile?) -> URL? {
+        guard let character, let key = characterKey(for: character) else { return nil }
+        return characterDirectory(for: key).appendingPathComponent("MEMORY.md")
+    }
+
+    static func ensureCharacterMemory(for character: CharacterProfile?) throws -> URL {
+        guard let url = characterMemoryURL(for: character) else {
+            throw MemoryError.invalid("Character memory requires a character name and realm.")
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try "# Character memory\n\nDurable character and quest notes.\n".write(to: url, atomically: true, encoding: .utf8)
+        }
+        return url
+    }
 
     static func ensure() {
         let fm = FileManager.default
@@ -30,30 +60,41 @@ enum MemoryFiles {
         return (user, memory)
     }
 
-    static func curatedBlock() -> String {
+    static func curatedBlock(character: CharacterProfile? = nil) -> String {
         let (user, memory) = readCurated()
+        let characterMemory = characterMemoryURL(for: character)
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         let u = user.trimmingCharacters(in: .whitespacesAndNewlines)
         let m = memory.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !(u.isEmpty && m.isEmpty) else { return "" }
+        let c = characterMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !(u.isEmpty && m.isEmpty && c.isEmpty) else { return "" }
         return """
 
         Persistent memory (from disk, use it; don't recite it verbatim):
         <user_profile>
         \(String(u.prefix(userLimit)))
         </user_profile>
-        <memory>
+        <legacy_shared_memory>
         \(String(m.prefix(memoryLimit)))
-        </memory>
-        Use memory_search to look up notes and memory_update to save, patch, or remove durable facts/preferences in USER.md or MEMORY.md (never claim something is saved without calling memory_update).
+        </legacy_shared_memory>
+        <character_memory>
+        \(String(c.prefix(memoryLimit)))
+        </character_memory>
+        Use memory_search to look up notes and memory_update to save, patch, or remove durable facts/preferences. USER.md is shared; character and quest facts belong in the current character's MEMORY.md. Legacy shared memory is not assigned to any character. Never claim something is saved without calling memory_update.
         """
     }
 
 
     @discardableResult
-    static func update(target: String, action: String, content: String?, oldText: String?) throws -> String {
+    static func update(target: String, action: String, content: String?, oldText: String?, character: CharacterProfile? = nil) throws -> String {
         ensure()
         let isUser = target.lowercased() == "user"
-        let url = isUser ? userURL : memoryURL
+        let url: URL
+        if isUser {
+            url = userURL
+        } else {
+            url = try ensureCharacterMemory(for: character)
+        }
         let limit = isUser ? userLimit : memoryLimit
         let fm = FileManager.default
         var text: String
@@ -107,21 +148,24 @@ enum MemoryFiles {
         return "Saved to \(isUser ? "USER.md" : "MEMORY.md") (\(text.count)/\(limit) chars)."
     }
 
-    static func search(_ query: String, limit: Int = 8) -> String {
+    static func search(_ query: String, limit: Int = 8, character: CharacterProfile? = nil) -> String {
         ensure()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let tokens = q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard !tokens.isEmpty else { return "Empty query." }
         let fm = FileManager.default
         var results: [String] = []
-        let files = [userURL, memoryURL] + ((try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil)) ?? [])
+        let characterURL = characterMemoryURL(for: character)
+        let files = [userURL, memoryURL] + (characterURL.map { [$0] } ?? [])
+            + ((try? fm.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: nil)) ?? [])
         for file in files where file.pathExtension == "md" {
             guard let content = try? String(contentsOf: file, encoding: .utf8) else { continue }
             let lines = content.components(separatedBy: .newlines)
             for (idx, line) in lines.enumerated() {
                 let lower = line.lowercased()
                 guard tokens.allSatisfy({ lower.contains($0) }) else { continue }
-                results.append("\(file.lastPathComponent):\(idx + 1): \(line.trimmingCharacters(in: .whitespaces))")
+                let label = file == characterURL ? "character/MEMORY.md" : file.lastPathComponent
+                results.append("\(label):\(idx + 1): \(line.trimmingCharacters(in: .whitespaces))")
                 if results.count >= limit { break }
             }
             if results.count >= limit { break }
