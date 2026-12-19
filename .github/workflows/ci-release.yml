@@ -8,20 +8,28 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build, Sign & Package (macOS)
     if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'dependabot/')
     runs-on: macos-26
-    environment: release
+    timeout-minutes: 60
+    # Only tag builds enter the `release` environment (its deployment policy allows
+    # only v* tags), so signing secrets are never exposed to branches or PRs.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Show toolchain
         run: swift --version
@@ -46,6 +54,9 @@ jobs:
           fi
           if [[ "$HAS_SIGNING" == "true" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "::error::Tag releases must be signed and notarized; signing secrets are missing."
+            exit 1
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
@@ -80,9 +91,10 @@ jobs:
         env:
           DEVELOPER_TEAM_ID: ${{ secrets.DEVELOPER_TEAM_ID }}
           VERSION: ${{ steps.meta.outputs.version }}
+          SIGNED: ${{ steps.meta.outputs.signed }}
         run: |
           set -euo pipefail
-          if [[ "${{ steps.meta.outputs.signed }}" == "true" ]]; then
+          if [[ "$SIGNED" == "true" ]]; then
             CODESIGN_IDENTITY="Developer ID Application" \
             NOTARY_PROFILE="Chromie-Notary" \
             ENTITLEMENTS="$PWD/app/Chromie.entitlements" \
@@ -104,21 +116,18 @@ jobs:
             build/release-${{ steps.meta.outputs.version }}/*.sha256
             build/release-${{ steps.meta.outputs.version }}/*.zip
 
-      - name: Require signing for tags
-        if: startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.signed != 'true'
-        run: |
-          echo "::error::Tag releases must be signed and notarized; signing secrets are missing."
-          exit 1
-
   release:
     name: Publish release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -134,8 +143,8 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           gh release create "v$version" \
-            dist/Chromie-$version-macOS.dmg \
-            dist/Chromie-$version-macOS.dmg.sha256 \
-            dist/Chromie-addon-$version.zip \
+            "dist/Chromie-$version-macOS.dmg" \
+            "dist/Chromie-$version-macOS.dmg.sha256" \
+            "dist/Chromie-addon-$version.zip" \
             --title "Chromie v$version" \
             --generate-notes
